@@ -19,6 +19,8 @@ const TILES = {
   osm: { label: '기본', className: '' },
   soft: { label: '연한 지도', className: 'soft-tiles' },
 };
+// 카카오 JavaScript 키. 등록한 주소에서만 작동하는 공개용 키이며, 설정 화면에 넣은 키가 있으면 그것을 쓴다
+const KAKAO_KEY = '';
 const KOREA = { center: [36.2, 127.9], zoom: 7 };
 const MAX_PHOTOS = 5;
 const PHOTO_SIZE = 1280;
@@ -459,7 +461,7 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
   form.oninput = (e) => { if (e.target.id !== 'place-q') draft.dirty = true; };
   form.onchange = (e) => {
     if (e.target.name === 'status') { draft.status = e.target.value; renderStatus(); }
-    if (e.target.name === 'category') { draft.category = e.target.value; drawPick(); }
+    if (e.target.name === 'category') { draft.category = e.target.value; draft.pickedCat = true; drawPick(); }
     if (e.target.id === 'photo-input') addPhotos([...e.target.files]);
   };
 
@@ -523,7 +525,7 @@ async function useCurrentLocation(btn) {
   btn.disabled = false;
 }
 
-let searchResults = []; // { r: 검색 결과, approx: 번지까지 일치하지 않음 }
+let searchResults = []; // { name, sub, lat, lng, region, fill: 장소명에 넣을 이름, category, approx: 번지까지 일치하지 않음 }
 let lastSearch = 0;
 
 /** 우편번호, 괄호, 층/호수는 지도 검색을 방해하므로 뺀다 */
@@ -542,6 +544,85 @@ async function geocode(q) {
   if (!res.ok) throw new Error(`search ${res.status}`);
   return res.json();
 }
+const shortRegion = (s) => s.replace(/(특별자치시|특별자치도|통합특별시|특별시|광역시|시|군)$/, '');
+
+/** OpenStreetMap 검색. 없으면 뒤에서부터 한 단어씩 줄여 근처라도 찾는다 (최대 3번) */
+async function searchOsm(q, isCurrent) {
+  const words = q.split(' ');
+  const number = /^(\d+(-\d+)?)(번지)?$/.exec(words.at(-1))?.[1];
+  let found = [];
+  let used = words.length;
+  for (let tries = 0; tries < 3 && used > 0; tries++, used--) {
+    found = await geocode(words.slice(0, used).join(' '));
+    if (!isCurrent()) return [];
+    if (found.length) break;
+  }
+  const shortened = used < words.length;
+  return found.map((r) => {
+    const a = r.address || {};
+    const approx = shortened || Boolean(number && a.house_number !== number);
+    // 번지로 찾았을 때는 도로 이름이 장소명이 되지 않게 비워 둔다. 근처만 찾았으면 입력한 이름을 쓴다
+    const road = number && (approx || r.category === 'highway' || r.category === 'boundary');
+    return {
+      name: r.name || r.display_name.split(',')[0], sub: shortAddress(r), lat: Number(r.lat), lng: Number(r.lon), approx,
+      region: shortRegion(a.city || a.town || a.county || a.province || a.state || ''),
+      fill: road ? '' : approx ? q : r.name || '',
+    };
+  });
+}
+
+/* 카카오 장소 검색: 키가 있을 때만 쓰고, 안 되면 OpenStreetMap으로 찾는다 */
+const kakaoKey = () => prefs.get('kakaoKey', '') || KAKAO_KEY;
+const KAKAO_CATS = { FD6: 'food', CE7: 'cafe', AD5: 'stay', AT4: 'travel', CT1: 'travel', MT1: 'shop', CS2: 'shop' };
+let kakaoReady = null;
+function loadKakao(key = kakaoKey()) {
+  kakaoReady ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    const fail = () => { clearTimeout(timer); s.remove(); kakaoReady = null; reject(new Error('kakao')); };
+    const timer = setTimeout(fail, 8000);
+    s.onerror = fail;
+    s.onload = () => {
+      if (!window.kakao?.maps?.load) { fail(); return; }
+      window.kakao.maps.load(() => { clearTimeout(timer); resolve(window.kakao.maps.services); });
+    };
+    s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(key)}&libraries=services&autoload=false`;
+    document.head.append(s);
+  });
+  return kakaoReady;
+}
+/** 콜백 방식의 카카오 검색을 Promise로. 결과 없음은 빈 배열, 오류와 무응답은 예외 */
+const kakaoCall = (services, run) => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error('kakao timeout')), 8000);
+  run((data, status) => {
+    clearTimeout(timer);
+    if (status === services.Status.OK) resolve(data);
+    else if (status === services.Status.ZERO_RESULT) resolve([]);
+    else reject(new Error('kakao search'));
+  });
+});
+/** "전남 여수시 수정동" → 여수, "부산 해운대구 …" → 부산 */
+function kakaoRegion(address) {
+  const [first = '', second = ''] = address.split(' ');
+  if (/[시군]$/.test(second)) return shortRegion(second);
+  return first.startsWith('전남광주') ? '광주' : shortRegion(first);
+}
+async function searchKakao(q) {
+  const services = await loadKakao();
+  const places = await kakaoCall(services, (cb) => new services.Places().keywordSearch(q, cb, { size: 10 }));
+  const rows = places.map((r) => ({
+    name: r.place_name, sub: r.road_address_name || r.address_name, lat: Number(r.y), lng: Number(r.x), approx: false,
+    region: kakaoRegion(r.address_name || r.road_address_name), fill: r.place_name, category: KAKAO_CATS[r.category_group_code],
+  }));
+  // 번지로 끝나는 검색은 그 주소 자체를 맨 위에 보여 준다
+  if (!rows.length || /\d(번지)?$/.test(q)) {
+    const found = await kakaoCall(services, (cb) => new services.Geocoder().addressSearch(q, cb));
+    rows.unshift(...found.map((r) => ({
+      name: r.road_address?.building_name || r.address_name, sub: r.address_name, lat: Number(r.y), lng: Number(r.x), approx: false,
+      region: kakaoRegion(r.address_name), fill: r.road_address?.building_name || '',
+    })));
+  }
+  return rows;
+}
 async function searchPlace() {
   const input = $('#place-q');
   const q = cleanQuery(input.value);
@@ -552,25 +633,17 @@ async function searchPlace() {
   input.blur(); // 키보드를 내려 결과가 보이게
   box.innerHTML = '<p class="py-2 text-sm text-neutral-500">찾는 중…</p>';
   try {
-    // 없으면 뒤에서부터 한 단어씩 줄여 근처라도 찾는다 (최대 3번)
-    const words = q.split(' ');
-    const number = /^(\d+(-\d+)?)(번지)?$/.exec(words.at(-1))?.[1];
     let found = [];
-    let used = words.length;
-    for (let tries = 0; tries < 3 && used > 0; tries++, used--) {
-      found = await geocode(words.slice(0, used).join(' '));
-      if (draft !== d) return;
-      if (found.length) break;
-    }
-    const shortened = used < words.length;
-    searchResults = found.map((r) => ({
-      r, q, isAddress: Boolean(number), approx: shortened || Boolean(number && r.address?.house_number !== number),
-    }));
+    if (kakaoKey()) found = await searchKakao(q).catch((err) => { console.error(err); return []; });
+    if (draft !== d) return;
+    if (!found.length) found = await searchOsm(q, () => draft === d);
+    if (draft !== d) return;
+    searchResults = found;
     box.innerHTML = found.length
-      ? `<ul class="divide-y divide-neutral-100 rounded-xl ring-1 ring-neutral-200">${searchResults.map(({ r, approx }, i) => `
+      ? `<ul class="divide-y divide-neutral-100 rounded-xl ring-1 ring-neutral-200">${found.map(({ name, sub, approx }, i) => `
           <li><button type="button" data-result="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
-            <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(r.name || r.display_name.split(',')[0])}</span>${approx ? '<span class="shrink-0 text-sm text-neutral-500">근처</span>' : ''}</span>
-            <span class="block truncate text-sm text-neutral-500">${esc(shortAddress(r))}</span></button></li>`).join('')}</ul>`
+            <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(name)}</span>${approx ? '<span class="shrink-0 text-sm text-neutral-500">근처</span>' : ''}</span>
+            <span class="block truncate text-sm text-neutral-500">${esc(sub)}</span></button></li>`).join('')}</ul>`
       : '<p class="py-2 text-sm text-neutral-500">결과가 없어요. 동네나 도로 이름으로 찾은 뒤 지도를 탭해 보세요.</p>';
   } catch (err) {
     console.error(err);
@@ -583,17 +656,17 @@ function shortAddress(r) {
   if (r.address?.country_code !== 'kr') return r.display_name;
   return parts.filter((p) => p !== '대한민국' && !/^\d{5}$/.test(p)).reverse().join(' ');
 }
-function pickResult({ r, q, approx, isAddress }, form) {
-  setPos(Number(r.lat), Number(r.lon), approx ? 16 : 17, approx);
-  const a = r.address || {};
-  const region = a.city || a.town || a.county || a.province || a.state || '';
-  // 번지로 찾았을 때는 도로 이름이 장소명이 되지 않게 비워 둔다. 근처만 찾았으면 입력한 이름을 쓴다
-  const road = isAddress && (approx || r.category === 'highway' || r.category === 'boundary');
-  autoFill(form.elements.name, road ? '' : approx ? q : r.name || '', 60);
-  autoFill(form.elements.region, region.replace(/(특별자치시|특별자치도|특별시|광역시|시|군)$/, ''), 20);
+function pickResult(r, form) {
+  // 새 기록이고 카테고리를 직접 고르지 않았을 때만 검색 결과에 맞춘다
+  if (r.category && !draft.base && !draft.pickedCat) {
+    draft.category = r.category;
+    $(`[name=category][value=${r.category}]`, form).checked = true;
+  }
+  setPos(r.lat, r.lng, r.approx ? 16 : 17, r.approx);
+  autoFill(form.elements.name, r.fill, 60);
+  autoFill(form.elements.region, r.region, 20);
   $('#place-results').innerHTML = '';
-}
-/** 비어 있거나 지난 검색이 채운 값만 바꾼다. 직접 쓴 글은 그대로 둔다 */
+}/** 비어 있거나 지난 검색이 채운 값만 바꾼다. 직접 쓴 글은 그대로 둔다 */
 function autoFill(input, value, max) {
   if (input.value.trim() && input.value !== input.dataset.auto) return;
   input.value = input.dataset.auto = value.slice(0, max);
@@ -752,6 +825,15 @@ function renderSettings() {
         </div>
       </section>
       <section>
+        <h2 class="text-lg font-bold">카카오 장소 검색</h2>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">${kakaoKey() ? '켜져 있어요. 기록을 추가할 때 카카오맵의 장소로 찾아요.' : '카카오 JavaScript 키를 넣으면 식당, 카페, 숙소까지 카카오맵의 장소로 찾아요.'}</p>
+        <form id="kakao-form" class="mt-3 flex gap-2">
+          <input name="key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="JavaScript 키" aria-label="카카오 JavaScript 키" value="${esc(prefs.get('kakaoKey', ''))}" class="h-11 min-w-0 flex-1 ${inputCls}">
+          <button type="submit" class="h-11 shrink-0 rounded-xl bg-neutral-900 px-4 font-medium text-white disabled:opacity-40">저장</button>
+        </form>
+        <p id="kakao-msg" role="status" class="mt-2 text-sm text-neutral-600"></p>
+      </section>
+      <section>
         <h2 class="mb-3 text-lg font-bold">지도 모양</h2>
         ${segment('tiles', Object.entries(TILES).map(([k, t]) => [k, t.label]), tiles)}
       </section>
@@ -763,6 +845,7 @@ function renderSettings() {
     try { await exportBackup(); } catch (err) { console.error(err); toast('백업 파일을 만들지 못했어요'); }
     if (btn.isConnected) renderSettings();
   };
+  $('#kakao-form').onsubmit = (e) => { e.preventDefault(); saveKakaoKey(e.target); };
   el.onchange = async (e) => {
     if (e.target.name === 'tiles') {
       prefs.set('tiles', e.target.value);
@@ -775,6 +858,29 @@ function renderSettings() {
       await importBackup(file);
     }
   };
+}
+
+/** 실제로 검색이 되는 키만 저장한다 */
+async function saveKakaoKey(form) {
+  const key = form.key.value.trim();
+  const msg = $('#kakao-msg');
+  const btn = $('button', form);
+  if (!key) { prefs.set('kakaoKey', ''); renderSettings(); toast('카카오 검색을 껐어요'); return; }
+  if (!/^[0-9a-f]{32}$/i.test(key)) { msg.textContent = '키는 영문과 숫자 32자예요. 다시 복사해 주세요.'; return; }
+  if (window.kakao?.maps && key !== kakaoKey()) { prefs.set('kakaoKey', key); location.reload(); return; } // 카카오 지도는 한 화면에서 키를 바꿀 수 없다
+  btn.disabled = true;
+  msg.textContent = '확인하는 중…';
+  try {
+    const services = await loadKakao(key);
+    await kakaoCall(services, (cb) => new services.Places().keywordSearch('서울시청', cb));
+    prefs.set('kakaoKey', key);
+    if (form.isConnected) renderSettings();
+    toast('카카오 검색을 켰어요');
+  } catch (err) {
+    console.error(err);
+    msg.textContent = `연결하지 못했어요. JavaScript 키가 맞는지, 카카오맵 사용 설정이 ON인지, 도메인에 ${location.origin} 을 등록했는지 확인해 주세요.`;
+    btn.disabled = false;
+  }
 }
 
 async function exportBackup() {
