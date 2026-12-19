@@ -51,7 +51,7 @@ function leafletMap(el, className, lat, lng, zoom) {
   }).addTo(m);
   const ro = new ResizeObserver(() => m.invalidateSize({ animate: false }));
   ro.observe(el);
-  const divIcon = (html, cls, round) => L.divIcon({ className: cls, html, iconSize: round ? [44, 44] : [32, 40], iconAnchor: round ? [22, 22] : [16, 39] });
+  const divIcon = (html, cls, round) => L.divIcon({ className: cls, html, iconSize: round ? [56, 56] : [32, 40], iconAnchor: round ? [28, 28] : [16, 39] });
   return {
     kind: 'osm',
     view: (la, ln, z) => { m.setView([la, ln], z, { animate: false }); },

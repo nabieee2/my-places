@@ -281,12 +281,24 @@ function renderCourse(id) {
       ${c.days.map(dayHtml).join('')}
       ${n > 1 ? '<p class="text-sm leading-relaxed text-neutral-500">시간은 길이 막히지 않을 때 기준이고, 배를 기다리는 시간은 빠져 있어요. 길찾기를 누르면 카카오맵에서 지금 교통 상황으로 볼 수 있어요. 도로 자료 © OpenStreetMap</p>' : ''}
       ${c.status === 'plan' && n ? '<button type="button" data-act="done" class="h-12 rounded-xl bg-neutral-900 font-medium text-white">이 코스 다녀왔어요</button>' : ''}
+      ${n ? '<button type="button" data-act="again" class="-mt-3 h-12 rounded-xl bg-neutral-100 font-medium">이 코스로 다시 가기</button>' : ''}
     </div>`;
   drawCourse(c);
   updateRoads(c);
   el.onclick = async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'back') location.hash = '#courses';
+    if (act === 'again') { // 예전 코스는 그대로 두고 똑같은 계획을 새로 만든다
+      const plainName = (x) => x.name.replace(/ \(\d+번째\)$/, '');
+      const name = plainName(c);
+      const times = courses.filter((x) => plainName(x) === name).length + 1;
+      const now = Date.now();
+      const copy = { ...c, id: uid(), name: name && `${name} (${times}번째)`.slice(0, 60), status: 'plan', start: '', days: c.days.map((d) => [...d]), createdAt: now, updatedAt: now };
+      courses.push(copy);
+      await saveCourse(copy);
+      toast('같은 코스를 새로 만들었어요. 날짜를 정해 보세요.');
+      location.hash = `#course-edit/${copy.id}`;
+    }
     if (act === 'done') {
       c.status = 'done';
       await saveCourse(c);
