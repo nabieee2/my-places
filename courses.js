@@ -288,12 +288,15 @@ function renderCourse(id) {
   el.onclick = async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'back') location.hash = '#courses';
-    if (act === 'again') { // 예전 코스는 그대로 두고 똑같은 계획을 새로 만든다
+    if (act === 'again') {
+      const btn = e.target.closest('button');
+      if (btn.disabled) return;
+      btn.disabled = true; // 두 번 눌러도 하나만 // 예전 코스는 그대로 두고 똑같은 계획을 새로 만든다
       const plainName = (x) => x.name.replace(/ \(\d+번째\)$/, '');
       const name = plainName(c);
-      const times = courses.filter((x) => plainName(x) === name).length + 1;
+      const times = Math.max(...courses.filter((x) => plainName(x) === name).map((x) => Number(x.name.match(/ \((\d+)번째\)$/)?.[1]) || 1)) + 1;
       const now = Date.now();
-      const copy = { ...c, id: uid(), name: name && `${name} (${times}번째)`.slice(0, 60), status: 'plan', start: '', days: c.days.map((d) => [...d]), createdAt: now, updatedAt: now };
+      const copy = { ...c, id: uid(), name: name && `${name.slice(0, 50)} (${times}번째)`, status: 'plan', start: '', days: c.days.map((d) => [...d]), createdAt: now, updatedAt: now };
       courses.push(copy);
       await saveCourse(copy);
       toast('같은 코스를 새로 만들었어요. 날짜를 정해 보세요.');

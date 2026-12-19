@@ -274,6 +274,10 @@ function renderCard() {
     box.innerHTML = `<div class="rounded-2xl bg-white p-5 text-center shadow-lg">
       <p class="font-medium">아직 기록한 곳이 없어요</p>
       <a href="#add" class="mt-3 flex h-11 items-center justify-center rounded-xl bg-neutral-900 font-medium text-white">첫 장소 기록하기</a></div>`;
+  } else if (!places.some(matches)) {
+    box.innerHTML = `<div class="rounded-2xl bg-white p-4 text-center shadow-lg">
+      <p class="font-medium">${filter === 'fav' ? '별을 누른 주요 장소가 없어요' : '여기에 맞는 곳이 없어요'}</p>
+      <button type="button" data-filter="all" class="mt-3 h-11 w-full rounded-xl bg-neutral-900 font-medium text-white">전체 보기</button></div>`;
   } else {
     box.innerHTML = '';
   }
@@ -403,7 +407,7 @@ function renderChips() {
       class="flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-sm font-medium shadow-sm ring-1 ${filter === key ? 'bg-neutral-900 text-white ring-neutral-900' : 'bg-white text-neutral-700 ring-neutral-200'}">
       ${CATS[key] ? `<span class="h-2 w-2 rounded-full" style="background:${CATS[key].color}"></span>` : ''}${label}</button>`).join('');
   $$('[data-chips]').forEach((el) => {
-    const x = el.scrollLeft;
+    const x = season ? 0 : el.scrollLeft; // 계절 표시는 맨 앞에 있으니 보이게 한다
     el.innerHTML = html;
     el.scrollLeft = x;
   });
@@ -449,7 +453,7 @@ function renderList() {
   const rows = places
     .filter(matches)
     .filter((p) => !region || p.region === region)
-    .filter((p) => !q || textMatches([p.name, p.region, p.summary, p.memo, p.when || '', seasonText(p)], q))
+    .filter((p) => !q || matchesQuery(p, q))
     .sort(sorter);
   $('#list').innerHTML = rows.length
     ? `<p class="px-4 pt-3 text-sm text-neutral-500">${rows.length}곳</p><ul class="divide-y divide-neutral-100">${rows.map((p) => `<li class="flex items-center"><a href="#detail/${esc(p.id)}" class="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 active:bg-neutral-50">${placeSummary(p)}</a>${favButton(p, 'mr-1')}</li>`).join('')}</ul>`
@@ -505,8 +509,9 @@ async function renderDetail(id, isCurrent) {
            ${p.revisit ? '<p class="mt-2 text-sm font-medium text-neutral-700">또 가고 싶어요</p>' : ''}`}
       ${p.summary ? `<p class="mt-5 break-words text-lg leading-relaxed">${esc(p.summary)}</p>` : ''}
       ${p.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(p.memo)}</p>` : ''}
-      ${p.when || seasonText(p) ? `<div class="mt-5 rounded-xl bg-neutral-100 px-4 py-3"><p class="text-sm text-neutral-500">언제 가면 좋아요</p>
-        ${p.when ? `<p class="mt-1 break-words font-medium">${esc(p.when)}</p>` : ''}${seasonText(p) ? `<p class="mt-1 text-sm text-neutral-700">${esc(seasonText(p))}</p>` : ''}</div>` : ''}
+      <button type="button" data-act="when" class="mt-5 block w-full rounded-xl bg-neutral-100 px-4 py-3 text-left active:bg-neutral-200">
+        <span class="flex justify-between text-sm text-neutral-500"><span>언제 가면 좋아요</span><span class="font-medium text-neutral-900">${p.when || seasonText(p) ? '고치기' : '적기'}</span></span>
+        ${p.when ? `<span class="mt-1 block break-words font-medium">${esc(p.when)}</span>` : ''}${seasonText(p) ? `<span class="mt-1 block text-sm text-neutral-700">${esc(seasonText(p))}</span>` : ''}</button>
       <div class="mt-8 flex flex-col gap-2">
         ${isWish(p) ? `<a href="#visit/${esc(p.id)}" class="flex h-12 items-center justify-center rounded-xl bg-neutral-900 font-medium text-white">다녀왔어요</a>` : ''}
         <a href="https://map.kakao.com/link/to/${kakaoSpot(p)}" target="_blank" rel="noopener" class="flex h-12 items-center justify-center rounded-xl bg-neutral-100 font-medium">카카오맵 길찾기</a>
@@ -522,6 +527,10 @@ async function renderDetail(id, isCurrent) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'back') goBack();
     if (act === 'show') showOnMap(p);
+    if (act === 'when') {
+      const here = currentHash;
+      editSeason(p.id, () => { if (currentHash === here) renderDetail(p.id, () => currentHash === here); });
+    }
     if (act === 'delete') {
       const used = coursesWithout(p.id);
       const note = used.length ? ` 코스 '${used[0].name || '이름 없는 코스'}'${used.length > 1 ? ` 외 ${used.length - 1}개` : ''}에서도 빠져요.` : '';
@@ -634,6 +643,11 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     busy: false,
     ...saved?.state,
   };
+  if (saved) { // 첫 판에서 쓰다 만 글일 수 있다
+    const { months, themes, when } = cleanSeason({ ...saved.state, when: saved.fields.when });
+    Object.assign(draft, { months, themes });
+    saved.fields.when = when;
+  }
   const regions = [...new Set([...places].sort((a, b) => b.updatedAt - a.updatedAt).map((p) => p.region).filter(Boolean))].slice(0, 8);
 
   const el = $('#view-form');
@@ -969,7 +983,7 @@ function renderStatus() {
 function renderRating() {
   $('#rating').innerHTML = [5, 4, 3, 2, 1].map((n) => `
     <button type="button" data-star="${n}" aria-pressed="${draft.rating === n}"
-      class="h-11 whitespace-nowrap rounded-xl text-[13px] font-medium ${n === draft.rating ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'}">${RATINGS[n]}</button>`).join('');
+      class="h-11 whitespace-nowrap rounded-xl text-[13px] font-medium tracking-tighter ${n === draft.rating ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'}">${RATINGS[n]}</button>`).join('');
 }
 function renderDraftPhotos() {
   $('#photos').innerHTML = draft.photos.map((p, i) => `
@@ -1154,11 +1168,17 @@ function renderSettings() {
         <p id="kakao-msg" role="status" class="mt-2 text-sm text-neutral-600"></p>
       </section>
       <section>
+        <h2 class="text-lg font-bold">평점 정리</h2>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">네이버 지도에서 옮겨 온 곳은 모두 '쏘쏘'로 들어와 있어요. '평점 없음'으로 바꿔 두면 직접 매긴 평점만 보여요.</p>
+        <button type="button" data-act="unrate" ${places.some((p) => p.rating === 3) ? '' : 'disabled'} class="mt-3 h-12 w-full rounded-xl bg-neutral-100 font-medium disabled:opacity-40">'쏘쏘' ${places.filter((p) => p.rating === 3).length}곳을 평점 없음으로</button>
+      </section>
+      <section>
         <h2 class="mb-3 text-lg font-bold">지도 모양</h2>
         ${segment('tiles', Object.entries(MAP_STYLES).filter(([k]) => k !== 'kakao' || kakaoKey()), mapStyle())}
       </section>
     </div>`;
   el.onclick = async (e) => {
+    if (e.target.closest('[data-act="unrate"]')) { clearMiddleRatings(); return; }
     const btn = e.target.closest('[data-act="export"]');
     if (!btn) return;
     btn.disabled = true;
@@ -1179,6 +1199,19 @@ function renderSettings() {
   };
 }
 
+async function clearMiddleRatings() {
+  const list = places.filter((p) => p.rating === 3);
+  const ok = await ask(`'쏘쏘' ${list.length}곳을 평점 없음으로 바꿀까요?`, '직접 쏘쏘를 준 곳도 함께 바뀌고, 되돌릴 수 없어요. 다른 평점은 그대로예요.', [
+    { label: '바꾸기', value: true, style: 'primary' }, { label: '취소', value: null }]);
+  if (!ok) return;
+  try {
+    const now = Date.now();
+    await tx('readwrite', (store) => { list.forEach((p) => store.put({ ...p, rating: 0, updatedAt: now })); });
+    await reload();
+    if (currentHash === '#settings') renderSettings();
+    toast(`${list.length}곳을 평점 없음으로 바꿨어요`);
+  } catch (err) { saveError(err); }
+}
 async function redrawMap() {
   await initMap();
   renderMarkers();
@@ -1456,8 +1489,8 @@ async function start() {
   try {
     db = await openDB();
     await reload();
-    const moved = places.map((p) => ({ ...p, category: sortImported(p), region: tidyRegion(p.region) }))
-      .filter((p, i) => p.category !== places[i].category || p.region !== places[i].region);
+    const moved = places.map((p) => ({ ...p, category: sortImported(p), region: tidyRegion(p.region), ...(hasOldSeason(p) && cleanSeason(p)) }))
+      .filter((p, i) => hasOldSeason(places[i]) || p.category !== places[i].category || p.region !== places[i].region);
     if (moved.length) {
       await tx('readwrite', (store) => { moved.forEach((p) => store.put(p)); });
       await reload();
