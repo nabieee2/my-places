@@ -48,9 +48,17 @@
   <div id="app" class="mx-auto flex max-w-xl flex-col overflow-hidden">
     <main class="relative min-h-0 flex-1">
       <!-- 지도: 항상 깔려 있고 다른 화면이 위를 덮는다 -->
-      <section id="view-map" class="absolute inset-0">
+      <section id="view-map" class="absolute inset-0 isolate">
         <div id="map"></div>
         <div class="safe-top pointer-events-none absolute inset-x-0 top-0">
+          <div class="relative z-10 px-4 pt-3">
+            <form id="map-search" role="search" class="pointer-events-auto flex h-12 items-center rounded-2xl bg-white shadow-md focus-within:ring-2 focus-within:ring-neutral-900">
+              <input id="map-q" type="search" enterkeyhint="search" autocomplete="off" placeholder="장소나 주소 검색" aria-label="지도에서 장소나 주소 검색"
+                     class="h-full min-w-0 flex-1 bg-transparent pl-4 text-base outline-none">
+              <button type="submit" class="h-full shrink-0 px-4 font-medium">검색</button>
+            </form>
+            <div id="map-results" aria-live="polite" class="pointer-events-auto absolute inset-x-4 top-full mt-2"></div>
+          </div>
           <div data-chips class="no-bar pointer-events-auto flex gap-2 overflow-x-auto px-4 py-3"></div>
         </div>
         <div class="pointer-events-none absolute inset-x-0 bottom-6 flex flex-col gap-3 px-4">
@@ -94,8 +102,8 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
   <!-- 파일을 고쳐 올릴 때마다 v를 올린다 (sw.js의 V와 같게). 예전 파일과 섞이지 않게 한다 -->
-  <script src="maps.js?v=5"></script>
-  <script src="courses.js?v=5"></script>
-  <script src="app.js?v=5"></script>
+  <script src="maps.js?v=6"></script>
+  <script src="courses.js?v=6"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

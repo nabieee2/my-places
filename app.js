@@ -171,6 +171,7 @@ async function initMap() {
     late = true;
   }
   const at = map ? { ...map.center(), zoom: map.zoom() } : { lat: KOREA.center[0], lng: KOREA.center[1], zoom: KOREA.zoom };
+  found = null;
   map?.remove();
   markers.clear();
   map = createMap('map', at.lat, at.lng, at.zoom);
@@ -186,6 +187,9 @@ function renderMarkers() {
   renderCard();
 }
 function select(id) {
+  clearFound();
+  const results = $('#map-results');
+  if (results) results.innerHTML = '';
   const prev = selectedId;
   selectedId = id;
   for (const key of [prev, id]) {
@@ -197,13 +201,22 @@ function select(id) {
   renderCard();
 }
 function fitAll() {
-  if (places.length) map.fit(places, [80, 60, 80, 60], 14);
+  if (places.length) map.fit(places, [140, 60, 80, 60], 14);
 }
 function renderCard() {
   const p = findPlace(selectedId);
   const box = $('#card');
   if (p) {
     box.innerHTML = `<a href="#detail/${esc(p.id)}" class="flex items-center gap-3 rounded-2xl bg-white p-3 shadow-lg active:bg-neutral-50">${placeSummary(p)}</a>`;
+  } else if (found) {
+    const { name, sub, category } = found.r;
+    box.innerHTML = `<div class="rounded-2xl bg-white p-4 shadow-lg">
+      <p class="truncate font-semibold">${esc(name)}</p>
+      <p class="mt-0.5 truncate text-sm text-neutral-500">${category ? `${CATS[category].label} · ` : ''}${esc(sub)}</p>
+      <div class="mt-3 grid grid-cols-2 gap-2">
+        <button type="button" data-found="visited" class="h-11 rounded-xl bg-neutral-900 font-medium text-white">다녀왔어요</button>
+        <button type="button" data-found="wish" class="h-11 rounded-xl bg-neutral-100 font-medium">가고 싶어요</button>
+      </div></div>`;
   } else if (!places.length) {
     box.innerHTML = `<div class="rounded-2xl bg-white p-5 text-center shadow-lg">
       <p class="font-medium">아직 기록한 곳이 없어요</p>
@@ -212,6 +225,69 @@ function renderCard() {
     box.innerHTML = '';
   }
 }
+/* ---------- 지도 검색 ---------- */
+let found = null; // 지도에서 찾아 놓은, 아직 기록하지 않은 곳 { r: 검색 결과, pin }
+let toRecord = null; // 기록 화면으로 넘길 { r, status }
+let mapHits = []; // 화면에 보이는 결과: { place } 또는 { r }
+let mapSearchNo = 0;
+
+function clearFound() {
+  found?.pin.remove();
+  found = null;
+}
+async function searchMap() {
+  const input = $('#map-q');
+  const box = $('#map-results');
+  const q = cleanQuery(input.value);
+  if (!q) return;
+  const no = ++mapSearchNo;
+  const isCurrent = () => no === mapSearchNo;
+  const panel = (html) => { box.innerHTML = `<div class="max-h-[45vh] overflow-y-auto rounded-2xl bg-white shadow-lg">${html}</div>`; };
+  input.blur(); // 키보드를 내려 결과가 보이게
+  select(null);
+  panel('<p class="px-4 py-3 text-sm text-neutral-500">찾는 중…</p>');
+  const plain = (s) => s.toLowerCase().replace(/\s/g, '');
+  const mine = places.filter((p) => plain(p.name).includes(plain(q))).slice(0, 5).map((place) => ({ place }));
+  let rows = [];
+  let failed = false;
+  try { rows = await findPlaces(q, isCurrent, map.zoom() >= 12 ? map.center() : null); } catch (err) { console.error(err); failed = true; }
+  if (!isCurrent()) return;
+  mapHits = [...mine, ...rows.map((r) => ({ r }))];
+  const row = (i, name, sub, tag) => `<li><button type="button" data-hit="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
+    <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(name)}</span>${tag ? `<span class="shrink-0 text-sm text-neutral-500">${tag}</span>` : ''}</span>
+    <span class="block truncate text-sm text-neutral-500">${esc(sub)}</span></button></li>`;
+  panel(mapHits.length
+    ? `<ul class="divide-y divide-neutral-100">${mapHits.map(({ place: p, r }, i) => (p
+      ? row(i, p.name, [p.region, CATS[p.category].label].filter(Boolean).join(' · '), '내 기록')
+      : row(i, r.name, r.sub, r.approx ? '근처' : r.category ? CATS[r.category].label : ''))).join('')}</ul>`
+    : `<p class="px-4 py-3 text-sm text-neutral-500">${failed ? '검색하지 못했어요. 인터넷 연결을 확인해 주세요.' : '결과가 없어요. 다른 이름이나 주소로 찾아 보세요.'}</p>`);
+}
+function openHit({ place, r }) {
+  if (place) { showOnMap(place); return; }
+  select(null);
+  found = { r, pin: map.pin(r.lat, r.lng, pinShape(r.category || 'etc', false, true)) };
+  map.view(r.lat, r.lng, 16);
+  renderCard();
+}
+function initMapSearch() {
+  const form = $('#map-search');
+  if (!form) return; // 예전 index.html이 남아 있는 경우
+  form.onsubmit = (e) => { e.preventDefault(); searchMap(); };
+  $('#map-q').oninput = (e) => { if (!e.target.value) { mapSearchNo++; $('#map-results').innerHTML = ''; clearFound(); renderCard(); } };
+  $('#map-results').onclick = (e) => {
+    const btn = e.target.closest('[data-hit]');
+    if (btn) openHit(mapHits[btn.dataset.hit]);
+  };
+  $('#card').onclick = (e) => {
+    const status = e.target.closest('[data-found]')?.dataset.found;
+    if (!status || !found) return;
+    toRecord = { r: found.r, status };
+    clearFound();
+    renderCard();
+    location.hash = '#add';
+  };
+}
+
 /** 미니 카드와 목록이 함께 쓰는 요약 */
 function placeSummary(p) {
   const c = CATS[p.category];
@@ -363,6 +439,8 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
   if (id && !base) { location.replace('#list'); return; }
   const photos = base ? await loadPhotos(base.photos) : [];
   if (!isCurrent()) return;
+  const chosen = base || course ? null : toRecord; // 지도 검색에서 고른 곳
+  toRecord = null;
 
   draft = {
     base,
@@ -370,7 +448,7 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     day,
     lat: base?.lat ?? null,
     lng: base?.lng ?? null,
-    status: markVisited ? 'visited' : base?.status ?? (course?.status === 'plan' ? 'wish' : 'visited'),
+    status: markVisited ? 'visited' : base?.status ?? chosen?.status ?? (course?.status === 'plan' ? 'wish' : 'visited'),
     category: base?.category ?? (CATS[filter] ? filter : 'travel'),
     rating: base?.rating ?? 0,
     photos: photos.map((p) => ({ id: p.id, blob: p.blob, url: photoUrl(p.blob) })),
@@ -464,6 +542,7 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     if (remove) { draft.photos = draft.photos.filter((p) => p.id !== remove); draft.dirty = true; renderDraftPhotos(); }
     if (result) pickResult(searchResults[result], form);
   };
+  if (chosen) pickResult(chosen.r, form);
 }
 function closeForm() {
   if (!draft) return;
@@ -589,9 +668,17 @@ function kakaoRegion(address) {
   if (/[시군]$/.test(second)) return shortRegion(second);
   return first.startsWith('전남광주') ? '광주' : shortRegion(first);
 }
-async function searchKakao(q) {
+/** near({lat,lng})가 있으면 그 10km 안의 결과를 먼저, 이름이 똑같은 곳은 어디든 맨 위에 보여 준다 */
+async function searchKakao(q, near) {
   const services = await loadKakao();
-  const places = await kakaoCall(services, (cb) => new services.Places().keywordSearch(q, cb, { size: 10 }));
+  const keyword = (options) => kakaoCall(services, (cb) => new services.Places().keywordSearch(q, cb, { size: 10, ...options }));
+  const lists = await Promise.all([
+    near ? keyword({ location: new window.kakao.maps.LatLng(near.lat, near.lng), radius: 10000 }) : [],
+    keyword({}),
+  ]);
+  const unique = [...new Map(lists.flat().map((r) => [r.id, r])).values()];
+  const same = (r) => r.place_name.replace(/\s/g, '') === q.replace(/\s/g, '');
+  const places = near ? [...unique.filter(same), ...unique.filter((r) => !same(r))] : unique;
   const rows = places.map((r) => ({
     name: r.place_name, sub: r.road_address_name || r.address_name, lat: Number(r.y), lng: Number(r.x), approx: false,
     region: kakaoRegion(r.address_name || r.road_address_name), fill: r.place_name, category: KAKAO_CATS[r.category_group_code],
@@ -606,6 +693,12 @@ async function searchKakao(q) {
   }
   return rows;
 }
+async function findPlaces(q, isCurrent, near = null) {
+  let rows = [];
+  if (kakaoKey()) rows = await searchKakao(q, near).catch((err) => { console.error(err); return []; });
+  if (!rows.length && isCurrent()) rows = await searchOsm(q, isCurrent);
+  return rows;
+}
 async function searchPlace() {
   const input = $('#place-q');
   const q = cleanQuery(input.value);
@@ -616,14 +709,11 @@ async function searchPlace() {
   input.blur(); // 키보드를 내려 결과가 보이게
   box.innerHTML = '<p class="py-2 text-sm text-neutral-500">찾는 중…</p>';
   try {
-    let found = [];
-    if (kakaoKey()) found = await searchKakao(q).catch((err) => { console.error(err); return []; });
+    const rows = await findPlaces(q, () => draft === d);
     if (draft !== d) return;
-    if (!found.length) found = await searchOsm(q, () => draft === d);
-    if (draft !== d) return;
-    searchResults = found;
-    box.innerHTML = found.length
-      ? `<ul class="divide-y divide-neutral-100 rounded-xl ring-1 ring-neutral-200">${found.map(({ name, sub, approx }, i) => `
+    searchResults = rows;
+    box.innerHTML = rows.length
+      ? `<ul class="divide-y divide-neutral-100 rounded-xl ring-1 ring-neutral-200">${rows.map(({ name, sub, approx }, i) => `
           <li><button type="button" data-result="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
             <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(name)}</span>${approx ? '<span class="shrink-0 text-sm text-neutral-500">근처</span>' : ''}</span>
             <span class="block truncate text-sm text-neutral-500">${esc(sub)}</span></button></li>`).join('')}</ul>`
@@ -1065,6 +1155,7 @@ async function start() {
     });
   }
   await initMap();
+  initMapSearch();
   document.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-filter]');
     if (chip) setFilter(chip.dataset.filter);
