@@ -569,7 +569,7 @@ function pickStops(c, day, onChange) {
     $('[data-from]', dlg).textContent = from ? `${from.name}에서 가까운 순서` : '';
     const q = input.value.trim();
     const rows = places
-      .filter((p) => !p.preset || q || c.days[day].includes(p.id)) // 기본 장소는 이름으로 찾을 때만
+      .filter((p) => !p.preset || (q && isNewSpot(p)) || c.days[day].includes(p.id)) // 기본 장소는 이름으로 찾을 때만
       .filter((p) => !region.value || p.region === region.value)
       .filter((p) => !q || textMatches([p.name, p.region], q))
       .sort((a, b) => (from ? distance(from, a) - distance(from, b) : 0) || Boolean(a.preset) - Boolean(b.preset) || (c.status === 'plan' ? isWish(b) - isWish(a) : isWish(a) - isWish(b)) || (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);

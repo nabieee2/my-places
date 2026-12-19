@@ -139,6 +139,9 @@ let places = [];
 let filter = 'mine';
 /** 내가 다녀왔거나 가고 싶다고 담은 곳. 기본 장소는 '가볼 만한 곳'에서만 보인다 */
 const ownPlaces = () => places.filter((p) => !p.preset);
+let knownSpots = new Set(); // 내 기록에 이미 있는 기본 장소의 id. 핀을 다시 그릴 때마다 맞춘다
+/** 아직 안 가 봤고 가고 싶다고 담지도 않은 기본 장소 */
+const isNewSpot = (p) => Boolean(p.preset) && !knownSpots.has(p.id);
 const homeFilter = () => (!places.length || ownPlaces().length ? 'mine' : 'spot');
 let selectedId = null;
 const findPlace = (id) => places.find((p) => p.id === id);
@@ -151,7 +154,7 @@ function sortImported(p) {
   return 'travel';
 }
 function matches(p) {
-  if (filter === 'spot') return Boolean(p.preset);
+  if (filter === 'spot') return isNewSpot(p);
   if (filter === 'fav') return Boolean(p.fav); // 별은 직접 누른 것이라 기본 장소도 보여 준다
   if (p.preset) return false;
   if (filter === 'mine') return true;
@@ -267,6 +270,8 @@ function openGroup(items) {
   showHits();
 }
 function renderMarkers() {
+  const mine = ownPlaces();
+  knownSpots = new Set(places.filter((s) => s.preset && mine.some((p) => isTwin(p, s))).map((s) => s.id));
   if (!places.some((p) => p.id === selectedId && matches(p))) selectedId = null;
   drawPins();
   renderCard();
@@ -1329,7 +1334,7 @@ function renderSettings() {
       </section>
       <section>
         <h2 class="text-lg font-bold">기본 장소</h2>
-        <p class="mt-1 text-sm leading-relaxed text-neutral-600">전국 유명 축제와 관광지 ${places.filter((p) => p.preset).length}곳이 지도와 목록의 '가볼 만한 곳'에 따로 모여 있어요. '가고 싶은 곳에 담기'를 누르면 내 기록으로 옮겨져요. 장소를 열어 하나씩 지울 수도 있어요. 축제 날짜는 해마다 달라서 가기 전에 확인하세요.</p>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">전국 유명 축제와 관광지 가운데 아직 내 기록에 없는 ${places.filter(isNewSpot).length}곳이 지도와 목록의 '가볼 만한 곳'에 따로 모여 있어요. '가고 싶은 곳에 담기'를 누르면 내 기록으로 옮겨져요. 장소를 열어 하나씩 지울 수도 있어요. 축제 날짜는 해마다 달라서 가기 전에 확인하세요.</p>
         <button type="button" data-act="clear-spots" ${places.some((p) => p.preset) ? '' : 'disabled'} class="mt-3 h-12 w-full rounded-xl bg-neutral-100 font-medium disabled:opacity-40">기본 장소만 모두 지우기</button>
       </section>
       <section>
@@ -1366,10 +1371,13 @@ function renderSettings() {
 /** 이미 기록한 곳과 같은 기본 장소인지 */
 function isTwin(mine, spot) {
   const [a, b] = [plain(mine.name), plain(spot.name)];
+  if (Math.abs(mine.lat - spot.lat) > 0.1) return false; // 11km 넘게 떨어진 곳은 더 재지 않는다
   const gap = metersBetween(mine, spot);
-  if (a === b) return gap < 3000;
-  if (!['travel', 'festival', 'shop', 'fishing', 'etc'].includes(mine.category) || !(a.includes(b) || b.includes(a))) return false; // '경복궁 카페'를 경복궁으로 보지 않는다
-  return gap < (Math.min(a.length, b.length) / Math.max(a.length, b.length) >= 0.6 ? 2000 : 300);
+  if (a === b) return gap < 10000; // 산이나 섬은 찍은 자리가 멀 수 있다
+  if (!['travel', 'festival', 'shop', 'fishing', 'etc'].includes(mine.category)) return false; // '경복궁 카페'를 경복궁으로 보지 않는다
+  if (spot.category !== 'festival' && gap < 300) return true; // 이름이 달라도 그 자리다. 축제는 장소에 가 봤어도 축제는 안 가 봤을 수 있다
+  if (!(a.includes(b) || b.includes(a))) return false;
+  return gap < (Math.min(a.length, b.length) / Math.max(a.length, b.length) >= 0.6 ? 3000 : 300);
 }
 /** 없는 기본 장소를 넣는다. 이미 기록한 곳은 건너뛴다 */
 async function addSpots(only = null) { // only: 이 id들만
@@ -1783,6 +1791,7 @@ async function start() {
       prefs.set('spots', '1');
       toast(`전국 유명 축제와 관광지 ${added}곳을 '가볼 만한 곳'에 넣었어요`);
     }
+    await dropTwins();
     const kept = prefs.get('filter', '');
     filter = KEPT_FILTERS.includes(kept) ? kept : homeFilter();
     if (!places.some(matches)) filter = homeFilter();
