@@ -34,6 +34,7 @@ const ICON_PATHS = {
   map: '<path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4Zm0 0v13.5m6-11V20"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  course: '<circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.5"/>',
   settings: '<path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/>',
   locate: '<circle cx="12" cy="12" r="6"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
@@ -87,10 +88,12 @@ const prefs = {
 let db;
 function openDB() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open('my-places', 1);
+    const req = indexedDB.open('my-places', 2);
     req.onupgradeneeded = () => {
-      req.result.createObjectStore('places', { keyPath: 'id' });
-      req.result.createObjectStore('photos', { keyPath: 'id' }); // { id, blob }
+      // 있는 저장소는 건드리지 않으므로 이전 버전의 기록이 그대로 남는다
+      for (const name of ['places', 'photos', 'courses']) { // photos: { id, blob }
+        if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => {
       req.result.onversionchange = () => req.result.close();
@@ -102,8 +105,8 @@ function openDB() {
 /** 트랜잭션 하나로 묶어 실행. 일부만 저장되는 일이 없다. */
 function tx(mode, fn) {
   return new Promise((resolve, reject) => {
-    const t = db.transaction(['places', 'photos'], mode);
-    const out = fn(t.objectStore('places'), t.objectStore('photos'));
+    const t = db.transaction(['places', 'photos', 'courses'], mode);
+    const out = fn(t.objectStore('places'), t.objectStore('photos'), t.objectStore('courses'));
     t.oncomplete = () => resolve(out instanceof IDBRequest ? out.result : out);
     t.onabort = () => reject(t.error);
   });
@@ -127,6 +130,7 @@ const matches = (p) =>
 
 async function reload() {
   places = await tx('readonly', (store) => store.getAll());
+  courses = await tx('readonly', (_, __, store) => store.getAll());
   renderMarkers();
 }
 
@@ -256,7 +260,7 @@ function setFilter(key) {
   renderList();
 }
 function renderTabs(active) {
-  const tabs = [['map', '지도', 'map'], ['list', '목록', 'list'], ['add', '기록 추가', 'plus'], ['settings', '설정', 'settings']];
+  const tabs = [['map', '지도', 'map'], ['list', '목록', 'list'], ['add', '기록 추가', 'plus'], ['courses', '코스', 'course'], ['settings', '설정', 'settings']];
   $('#tabs').innerHTML = tabs.map(([id, label, ic]) => `
     <a href="#${id}" ${active === id ? 'aria-current="page"' : ''}
        class="flex h-16 flex-col items-center justify-center gap-1 text-xs ${active === id ? 'font-semibold text-neutral-900' : 'text-neutral-500'}">${icon(ic)}${label}</a>`).join('');
@@ -318,7 +322,11 @@ async function renderDetail(id, isCurrent) {
         { label: '삭제', value: true, style: 'danger' }, { label: '취소', value: null }]);
       if (!ok) return;
       try {
-        await tx('readwrite', (store, ph) => { store.delete(p.id); p.photos.forEach((x) => ph.delete(x)); });
+        await tx('readwrite', (store, ph, courseStore) => {
+          store.delete(p.id);
+          p.photos.forEach((x) => ph.delete(x));
+          coursesWithout(p.id).forEach((c) => courseStore.put(c));
+        });
         await reload();
         toast('삭제했어요');
         goBack();
@@ -347,7 +355,8 @@ const segment = (name, options, value) => `
   </div>`;
 const inputCls = 'w-full rounded-xl bg-neutral-100 px-4 text-base outline-none focus:ring-2 focus:ring-neutral-900';
 
-async function renderForm(id, markVisited, isCurrent) {
+/** course가 있으면 저장한 장소를 그 코스의 day번째 날에 담고 코스로 돌아간다 */
+async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
   const base = id ? findPlace(id) : null;
   if (id && !base) { location.replace('#list'); return; }
   const photos = base ? await loadPhotos(base.photos) : [];
@@ -355,9 +364,11 @@ async function renderForm(id, markVisited, isCurrent) {
 
   draft = {
     base,
+    course,
+    day,
     lat: base?.lat ?? null,
     lng: base?.lng ?? null,
-    status: markVisited ? 'visited' : base?.status ?? 'visited',
+    status: markVisited ? 'visited' : base?.status ?? (course?.status === 'plan' ? 'wish' : 'visited'),
     category: base?.category ?? (CATS[filter] ? filter : 'travel'),
     rating: base?.rating ?? 0,
     photos: photos.map((p) => ({ id: p.id, blob: p.blob, url: photoUrl(p.blob) })),
@@ -370,7 +381,7 @@ async function renderForm(id, markVisited, isCurrent) {
   el.scrollTop = 0;
   el.innerHTML = `
     <form novalidate class="flex flex-col gap-6 px-4 pb-8 pt-5">
-      <h1 class="text-xl font-bold">${base ? '기록 수정' : '기록 추가'}</h1>
+      <h1 class="text-xl font-bold">${base ? '기록 수정' : course ? '새 장소 담기' : '기록 추가'}</h1>
 
       <div class="flex flex-col gap-2">
         <div class="flex gap-2">
@@ -415,7 +426,7 @@ async function renderForm(id, markVisited, isCurrent) {
 
       <p id="form-error" role="alert" class="text-sm font-medium text-red-600"></p>
       <div class="flex gap-2">
-        ${base ? '<button type="button" data-act="cancel" class="h-12 flex-1 rounded-xl bg-neutral-100 font-medium">취소</button>' : ''}
+        ${base || course ? '<button type="button" data-act="cancel" class="h-12 flex-1 rounded-xl bg-neutral-100 font-medium">취소</button>' : ''}
         <button id="btn-save" type="submit" class="h-12 flex-[2] rounded-xl bg-neutral-900 font-medium text-white disabled:opacity-40">저장</button>
       </div>
     </form>`;
@@ -669,16 +680,20 @@ async function saveForm(form) {
       updatedAt: now,
     };
     const old = d.base?.photos ?? [];
-    await tx('readwrite', (store, photos) => {
+    const target = d.course && findCourse(d.course.id);
+    const day = target && Math.min(d.day, target.days.length - 1);
+    const course = target && { ...target, days: target.days.map((ids, i) => (i === day ? [...ids, place.id] : ids)), updatedAt: now };
+    await tx('readwrite', (store, photos, courseStore) => {
       store.put(place);
+      if (course) courseStore.put(course);
       old.filter((id) => !place.photos.includes(id)).forEach((id) => photos.delete(id));
       d.photos.filter((p) => !old.includes(p.id)).forEach((p) => photos.put({ id: p.id, blob: p.blob }));
     });
     d.dirty = false;
     navigator.storage?.persist?.().catch(() => {});
     await reload();
-    toast('저장했어요');
-    showOnMap(place);
+    toast(course ? '코스에 담았어요' : '저장했어요');
+    if (course) location.replace(`#course-edit/${course.id}`); else showOnMap(place);
   } catch (err) {
     saveError(err);
     d.busy = false;
@@ -690,7 +705,7 @@ async function saveForm(form) {
 function renderSettings() {
   const visited = places.filter((p) => !isWish(p));
   const last = Number(prefs.get('lastBackup', 0));
-  const changed = places.some((p) => p.updatedAt > last);
+  const changed = [...places, ...courses].some((x) => x.updatedAt > last);
   const tiles = prefs.get('tiles', 'osm');
   const el = $('#view-settings');
   el.innerHTML = `
@@ -704,6 +719,7 @@ function renderSettings() {
             <dt class="flex items-center gap-2"><span class="h-2 w-2 rounded-full" style="background:${c.color}"></span>${c.label}</dt>
             <dd class="font-semibold">${visited.filter((p) => p.category === k).length}</dd></div>`).join('')}
           <div class="flex items-center justify-between py-3"><dt>가고 싶은 곳</dt><dd class="font-semibold">${places.length - visited.length}</dd></div>
+          <div class="flex items-center justify-between py-3"><dt>다녀온 코스</dt><dd class="font-semibold">${courses.filter((c) => c.status === 'done').length}</dd></div>
         </dl>
       </section>
       <section>
@@ -752,7 +768,7 @@ async function exportBackup() {
     for (const ph of await loadPhotos(p.photos)) photos.push(await toDataURL(ph.blob));
     parts.push(new Blob([(i ? ',' : '') + JSON.stringify({ ...p, photos })]));
   }
-  parts.push(']}');
+  parts.push(`],"courses":${JSON.stringify(courses)}}`);
   const file = new File(parts, `발자국-백업-${today()}.json`, { type: 'application/json' });
 
   // 아이폰 홈 화면 앱은 다운로드가 불편해서 공유 시트(파일에 저장)를 먼저 시도
@@ -810,11 +826,13 @@ function dataURLToBlob(url) {
 }
 async function importBackup(file) {
   let incoming;
+  let rawCourses;
   let skipped = 0;
   try {
     const data = JSON.parse(await file.text());
     if (data.app !== BACKUP_APP || !Array.isArray(data.places)) throw new Error('format');
     incoming = new Map();
+    rawCourses = Array.isArray(data.courses) ? data.courses : []; // 코스 기능 이전의 백업에는 없다
     for (const raw of data.places) {
       const place = cleanPlace(raw);
       if (!place) { skipped++; continue; }
@@ -832,9 +850,9 @@ async function importBackup(file) {
   if (!incoming.size) { toast('불러올 기록이 없어요'); return; }
 
   let mode = 'merge';
-  if (places.length) {
+  if (places.length || courses.length) {
     mode = await ask(`백업에서 ${incoming.size}곳을 찾았어요`,
-      `합치기는 지금 기록에 더하고, 같은 기록은 최근에 수정한 쪽을 남겨요. 전체 교체는 지금 있는 ${places.length}곳을 모두 지우고 되돌릴 수 없어요.`, [
+      `합치기는 지금 기록에 더하고, 같은 기록은 최근에 수정한 쪽을 남겨요. 전체 교체는 지금 있는 ${places.length}곳과 코스를 모두 지우고 되돌릴 수 없어요.`, [
         { label: '합치기', value: 'merge', style: 'primary' },
         { label: '전체 교체', value: 'replace', style: 'danger' },
         { label: '취소', value: null }]);
@@ -842,8 +860,12 @@ async function importBackup(file) {
   }
   try {
     let count = 0;
-    await tx('readwrite', (store, photoStore) => {
-      if (mode === 'replace') { store.clear(); photoStore.clear(); }
+    const knows = (id) => incoming.has(id) || (mode === 'merge' && Boolean(findPlace(id)));
+    const newCourses = rawCourses.map((r) => cleanCourse(r, knows)).filter(Boolean)
+      .filter((c) => mode === 'replace' || !(findCourse(c.id)?.updatedAt >= c.updatedAt));
+    await tx('readwrite', (store, photoStore, courseStore) => {
+      if (mode === 'replace') { store.clear(); photoStore.clear(); courseStore.clear(); }
+      newCourses.forEach((c) => courseStore.put(c));
       for (const { place, photos } of incoming.values()) {
         const mine = mode === 'merge' ? findPlace(place.id) : null;
         if (mine && mine.updatedAt >= place.updatedAt) continue;
@@ -856,7 +878,7 @@ async function importBackup(file) {
     await reload();
     fitAll();
     if (location.hash === '#settings') renderSettings();
-    toast(`${count}곳을 불러왔어요${skipped ? ` (잘못된 항목 ${skipped}개 제외)` : ''}`);
+    toast(`${count}곳${newCourses.length ? `과 코스 ${newCourses.length}개` : ''}를 불러왔어요${skipped ? ` (잘못된 항목 ${skipped}개 제외)` : ''}`);
   } catch (err) { saveError(err); }
 }
 
@@ -872,20 +894,31 @@ function goBack() {
 async function render() {
   const token = ++renderToken;
   const isCurrent = () => token === renderToken;
-  const [name, id] = (currentHash.slice(1) || 'map').split('/');
+  const [name, id, extra] = (currentHash.slice(1) || 'map').split('/');
   closeForm();
+  closeCourse();
   viewUrls.forEach((u) => URL.revokeObjectURL(u));
   viewUrls = [];
 
-  const view = { map: 'map', list: 'list', add: 'form', edit: 'form', visit: 'form', detail: 'detail', settings: 'settings' }[name] || 'map';
-  for (const v of ['list', 'form', 'detail', 'settings']) $(`#view-${v}`).hidden = v !== view;
+  const view = { map: 'map', list: 'list', add: 'form', edit: 'form', visit: 'form', detail: 'detail', settings: 'settings',
+    courses: 'course', course: 'course', 'course-edit': 'course' }[name] || 'map';
+  for (const v of ['list', 'form', 'detail', 'course', 'settings']) $(`#view-${v}`).hidden = v !== view;
   $('#view-map').inert = view !== 'map';
-  renderTabs(view === 'form' ? (name === 'add' ? 'add' : '') : view);
+  renderTabs(view === 'form' ? (name === 'add' ? 'add' : '') : view === 'course' ? 'courses' : view);
   if (view === 'list') renderList();
   if (view === 'settings') renderSettings();
   try {
+    if (view === 'course') {
+      const el = $('#view-course');
+      el.oninput = null;
+      el.scrollTop = 0;
+      if (name === 'courses') renderCourses(); else if (name === 'course') renderCourse(id); else renderCourseEdit(id);
+    }
     if (view === 'detail') { $('#view-detail').innerHTML = ''; await renderDetail(id, isCurrent); $('#view-detail').scrollTop = 0; }
-    if (view === 'form') await renderForm(name === 'add' ? null : id, name === 'visit', isCurrent);
+    if (view === 'form') {
+      if (name === 'add') await renderForm(null, false, isCurrent, findCourse(id), Number(extra) || 0);
+      else await renderForm(id, name === 'visit', isCurrent);
+    }
   } catch (err) { console.error(err); toast('기록을 열지 못했어요'); }
 }
 async function onHashChange() {

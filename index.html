@@ -27,8 +27,8 @@
     #app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
     #app > main { position: relative; flex: 1 1 0%; min-height: 0; }
     #view-map, #map { position: absolute; inset: 0; }
-    #pick-map { height: 14rem; }
-    #map, #pick-map { isolation: isolate; background: #eef0f2; }
+    #pick-map, #course-map { height: 14rem; }
+    #map, #pick-map, #course-map { isolation: isolate; background: #eef0f2; }
     .leaflet-container { font: inherit; }
     .leaflet-control-attribution { font-size: 10px; }
     .soft-tiles { filter: grayscale(.85) brightness(1.08) contrast(.85); }
@@ -79,10 +79,11 @@
 
       <section id="view-form" hidden class="safe-top absolute inset-0 overflow-y-auto bg-white"></section>
       <section id="view-detail" hidden class="safe-top absolute inset-0 overflow-y-auto bg-white"></section>
+      <section id="view-course" hidden class="safe-top absolute inset-0 overflow-y-auto bg-white"></section>
       <section id="view-settings" hidden class="safe-top absolute inset-0 overflow-y-auto bg-white"></section>
     </main>
 
-    <nav id="tabs" aria-label="주 메뉴" class="safe-bottom grid shrink-0 grid-cols-4 border-t border-neutral-200 bg-white"></nav>
+    <nav id="tabs" aria-label="주 메뉴" class="safe-bottom grid shrink-0 grid-cols-5 border-t border-neutral-200 bg-white"></nav>
   </div>
 
   <div id="toast" role="status"
@@ -93,6 +94,7 @@
   <noscript>이 앱을 쓰려면 JavaScript를 켜 주세요.</noscript>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+  <script src="courses.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

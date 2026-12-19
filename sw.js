@@ -2,11 +2,11 @@
 // 앱 파일: 인터넷 우선(항상 최신), 안 되면 저장본
 // 외부 라이브러리: 버전이 고정돼 있어 저장본 우선
 // 지도 타일: 한 번 본 지역만 저장 (최대 TILE_LIMIT장)
-const SHELL = 'places-shell-v1';
+const SHELL = 'places-shell-v2';
 const TILES = 'places-tiles-v1';
 const TILE_LIMIT = 400;
 
-const LOCAL = ['./', 'app.js', 'manifest.json', 'icons/icon-192.png'];
+const LOCAL = ['./', 'app.js', 'courses.js', 'manifest.json', 'icons/icon-192.png'];
 const LIBS = [
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
