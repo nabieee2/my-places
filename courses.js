@@ -290,10 +290,38 @@ function renderCourse(id) {
     if (act === 'done') {
       c.status = 'done';
       await saveCourse(c);
-      toast(courseStops(c).some(isWish) ? '다녀온 코스로 옮겼어요. 장소를 눌러 평점도 남겨 보세요.' : '다녀온 코스로 옮겼어요');
+      toast('다녀온 코스로 옮겼어요');
+      await visitStops(c);
       if (currentHash === `#course/${c.id}`) render();
     }
   };
+}
+
+/** 다녀온 코스에 담긴 '가고 싶은 곳'을 한 번에 다녀온 곳으로 바꾼다. 방문일은 코스 날짜가 지났을 때만 넣는다 */
+async function visitStops(c) {
+  const dates = new Map();
+  c.days.forEach((ids, day) => ids.forEach((id) => {
+    if (dates.has(id) || !findPlace(id) || !isWish(findPlace(id))) return;
+    let date = '';
+    if (c.start) {
+      const [y, m, d] = c.start.split('-').map(Number);
+      date = new Date(Date.UTC(y, m - 1, d + day)).toISOString().slice(0, 10);
+    }
+    dates.set(id, date <= today() ? date : '');
+  }));
+  if (!dates.size) return;
+  const names = [...dates.keys()].map((id) => findPlace(id).name);
+  const ok = await ask(`가고 싶은 곳 ${dates.size}곳도 다녀왔나요?`, `'${names.slice(0, 3).join(', ')}'${names.length > 3 ? ` 외 ${names.length - 3}곳` : ''} 기록이 다녀온 곳으로 바뀌어요. 평점은 나중에 장소에서 남길 수 있어요.`, [
+    { label: '다녀온 곳으로 바꾸기', value: true, style: 'primary' }, { label: '그대로 두기', value: null }]);
+  if (!ok) return;
+  const now = Date.now();
+  const changed = [...dates].filter(([id]) => findPlace(id)).map(([id, date]) => ({ ...findPlace(id), status: 'visited', date, updatedAt: now }));
+  try {
+    await tx('readwrite', (store) => { changed.forEach((p) => store.put(p)); });
+    changed.forEach((p) => Object.assign(findPlace(p.id), p));
+    renderMarkers();
+    toast(`${changed.length}곳을 다녀온 곳으로 바꿨어요`);
+  } catch (err) { saveError(err); }
 }
 
 /* ---------- 코스 편집 ---------- */
@@ -328,6 +356,7 @@ function renderCourseEdit(id) {
     if (!key) return;
     c[key] = key === 'name' ? e.target.value.trim() : e.target.value;
     saveCourse(c);
+    if (key === 'status' && c.status === 'done') visitStops(c);
     if (key === 'start') { renderCourseDays(c); showRoads(c); }
 
   };
@@ -463,7 +492,22 @@ function renderCourseDays(c) {
     </section>`).join('') + '<button type="button" data-act="add-day" class="h-11 rounded-xl font-medium text-neutral-600 ring-1 ring-neutral-200">하루 추가</button>';
 }
 
-/** 기록한 장소를 여러 개 이어서 담는 창. 누른 순서대로 들어간다. */
+let pickRegion = { course: '', value: '' }; // 같은 코스를 짜는 동안 고른 지역을 기억한다
+const pickRoads = new Map(); // 담기 창에 보여 줄 차 거리. 앱을 켜 둔 동안만 기억한다
+const PICK_ROADS = 40;
+/** from에서 가까운 몇 곳까지 차로 얼마나 걸리는지 한 번에 묻는다 */
+async function loadPickRoads(from, list) {
+  const ask = list.filter((p) => !pickRoads.has(routeKey([from, p])));
+  if (!ask.length) return false;
+  const data = await askRoad('table', [from, ...ask], 'sources=0&annotations=duration,distance');
+  ask.forEach((p, i) => {
+    const [m, s] = [data?.distances[0][i + 1], data?.durations[0][i + 1]];
+    const far = data ? data.destinations[i + 1].distance : 0;
+    pickRoads.set(routeKey([from, p]), m == null ? '' : `차로 ${timeText(s)} · ${kmText(m)}${far >= 500 ? ` · 걷거나 배로 ${kmText(far)} 더` : ''}`);
+  });
+  return true;
+}
+/** 기록한 장소를 여러 개 이어서 담는 창. 누른 순서대로 들어가고, 마지막에 담은 곳에서 가까운 순서로 보여 준다 */
 function pickStops(c, day, onChange) {
   const dlg = $('#dialog');
   dlg.innerHTML = `
@@ -472,7 +516,8 @@ function pickStops(c, day, onChange) {
       <select aria-label="지역" class="h-11 min-w-0 rounded-xl bg-neutral-100 px-3 text-base outline-none focus:ring-2 focus:ring-neutral-900"></select>
       <input type="search" placeholder="이름 검색" aria-label="담을 장소 검색" class="h-11 min-w-0 ${inputCls}">
     </div>
-    <ul class="mt-2 h-[42vh] divide-y divide-neutral-100 overflow-y-auto"></ul>
+    <p data-from class="mt-2 truncate text-sm text-neutral-500"></p>
+    <ul class="mt-1 h-[42vh] divide-y divide-neutral-100 overflow-y-auto"></ul>
     <div class="mt-3 flex flex-col gap-2">
       <button type="button" data-close class="h-11 rounded-xl bg-neutral-900 font-medium text-white">완료</button>
       <button type="button" data-new class="h-11 rounded-xl bg-neutral-100 font-medium">새 장소 등록해서 담기</button>
@@ -480,17 +525,25 @@ function pickStops(c, day, onChange) {
   const input = $('input', dlg);
   const list = $('ul', dlg);
   const region = $('select', dlg);
+  region.innerHTML = '';
   renderRegions(region, places);
+  if (pickRegion.course === c.id) region.value = pickRegion.value;
+  if (region.selectedIndex < 0) region.value = ''; // 기억한 지역이 사라졌을 때
+  let timer;
+  let tapped = 0;
   const draw = () => {
+    const from = c.days.slice(0, day + 1).flat().map(findPlace).filter(Boolean).at(-1);
+    $('[data-from]', dlg).textContent = from ? `${from.name}에서 가까운 순서` : '';
     const q = input.value.trim().toLowerCase();
     const rows = places
       .filter((p) => !region.value || p.region === region.value)
       .filter((p) => !q || `${p.name}\n${p.region}`.toLowerCase().includes(q))
-      .sort((a, b) => (c.status === 'plan' ? isWish(b) - isWish(a) : isWish(a) - isWish(b)) || (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
+      .sort((a, b) => (from ? distance(from, a) - distance(from, b) : 0) || (c.status === 'plan' ? isWish(b) - isWish(a) : isWish(a) - isWish(b)) || (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
     const top = list.scrollTop;
     list.innerHTML = rows.map((p) => {
       const count = c.days.flat().filter((id) => id === p.id).length;
-      const meta = [p.region, isWish(p) ? '가고 싶은 곳' : prettyDate(p.date)].filter(Boolean).map(esc).join(' · ');
+      const gap = !from ? '' : distance(from, p) < 50 ? '' : pickRoads.get(routeKey([from, p])) || `직선 ${kmText(distance(from, p))}`;
+      const meta = [p.region, isWish(p) ? '가고 싶은 곳' : from ? '' : prettyDate(p.date), gap].filter(Boolean).map(esc).join(' · ');
       return `<li class="flex items-center"><button type="button" data-pick="${esc(p.id)}" class="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left active:bg-neutral-50">
         <span class="h-2 w-2 shrink-0 rounded-full" style="background:${CATS[p.category].color}"></span>
         <span class="min-w-0 flex-1"><span class="block truncate font-medium">${esc(p.name)}</span><span class="block truncate text-sm text-neutral-500">${meta}</span></span>
@@ -498,18 +551,28 @@ function pickStops(c, day, onChange) {
         ${c.days[day].includes(p.id) ? `<button type="button" data-unpick="${esc(p.id)}" aria-label="${esc(p.name)} 빼기" class="h-11 w-11 shrink-0 text-lg text-neutral-600">✕</button>` : ''}</li>`;
     }).join('') || `<li class="py-10 text-center text-sm text-neutral-500">${places.length ? '맞는 장소가 없어요' : '아직 기록한 장소가 없어요'}</li>`;
     list.scrollTop = top;
+    clearTimeout(timer);
+    if (!from) return;
+    const near = rows.filter((p) => distance(from, p) >= 50).slice(0, PICK_ROADS);
+    timer = setTimeout(async () => {
+      try { if (await loadPickRoads(from, near) && dlg.open && list.isConnected) draw(); } catch (err) { console.error(err); } // 못 찾으면 직선거리로 둔다
+    }, 500);
   };
   draw();
-  input.oninput = region.onchange = () => { draw(); list.scrollTop = 0; };
+  input.oninput = () => { draw(); list.scrollTop = 0; };
+  region.onchange = () => { pickRegion = { course: c.id, value: region.value }; draw(); list.scrollTop = 0; };
   dlg.oncancel = null;
   dlg.onclick = (e) => {
     const pick = e.target.closest('[data-pick]');
     const unpick = e.target.closest('[data-unpick]');
     if (pick || unpick) {
+      if (Date.now() - tapped < 350) return; // 순서가 바뀐 자리를 잇달아 눌러 다른 곳이 담기지 않게
+      tapped = Date.now();
       if (pick) c.days[day].push(pick.dataset.pick); else c.days[day].splice(c.days[day].lastIndexOf(unpick.dataset.unpick), 1);
       lastSort = null;
       saveCourse(c);
       draw();
+      list.scrollTop = 0;
       onChange();
     } else if (e.target.closest('[data-close]')) dlg.close();
     else if (e.target.closest('[data-new]')) { dlg.close(); location.hash = `#add/${c.id}/${day}`; }
