@@ -4,7 +4,7 @@
 
 let courses = [];
 let courseMap = null;
-let courseLayer = null;
+let courseLayer = []; // 코스 지도에 그린 선과 핀
 
 const findCourse = (id) => courses.find((c) => c.id === id);
 const courseName = (c) => c.name || '이름 없는 코스';
@@ -13,7 +13,8 @@ const courseIsEmpty = (c) => !c.name && !c.memo && !c.days.flat().length;
 
 function closeCourse() {
   courseMap?.remove();
-  courseMap = courseLayer = null;
+  courseMap = null;
+  courseLayer = [];
 }
 
 /** 편집 화면은 저장 버튼 없이 바뀔 때마다 바로 저장한다 */
@@ -31,7 +32,7 @@ function dayDate(c, index) {
 function kmText(meters) {
   return meters < 1000 ? `${Math.round(meters / 10) * 10}m` : `${(meters / 1000).toFixed(meters < 10000 ? 1 : 0)}km`;
 }
-const distance = (a, b) => map.distance([a.lat, a.lng], [b.lat, b.lng]);
+const distance = metersBetween;
 function courseMeta(c) {
   const stops = courseStops(c);
   const total = stops.slice(1).reduce((sum, p, i) => sum + distance(stops[i], p), 0);
@@ -86,31 +87,27 @@ async function renderCourses() {
 /* ---------- 코스 지도 ---------- */
 function drawCourse(c) {
   if (!courseMap) {
-    courseMap = L.map('course-map', { zoomControl: false }).setView(map.getCenter(), map.getZoom());
-    courseMap.attributionControl.setPrefix(false);
-    watchSize(courseMap);
-    makeTiles().addTo(courseMap);
-    courseLayer = L.layerGroup().addTo(courseMap);
+    const at = map.center();
+    courseMap = createMap('course-map', at.lat, at.lng, map.zoom());
   }
-  courseLayer.clearLayers();
+  courseLayer.forEach((x) => x.remove());
+  courseLayer = [];
   const stops = courseStops(c);
   if (!stops.length) return;
-  const points = stops.map((p) => [p.lat, p.lng]);
-  L.polyline(points, { color: '#171717', weight: 3, opacity: 0.7, dashArray: c.status === 'plan' ? '6 8' : null, interactive: false }).addTo(courseLayer);
+  courseLayer.push(courseMap.line(stops, c.status === 'plan'));
   // 같은 곳을 두 번 들르면 핀 하나에 번호를 함께 적는다
   const numbers = new Map();
   stops.forEach((p, i) => numbers.set(p, [...(numbers.get(p) || []), i + 1]));
   numbers.forEach((nums, p) => {
     const label = nums.join(',');
-    const icon = L.divIcon({
-      className: 'pin',
+    courseLayer.push(courseMap.pin(p.lat, p.lng, {
+      cls: 'pin',
+      title: p.name,
+      onTap: () => toast(p.name),
       html: `<svg width="32" height="40" viewBox="0 0 32 40"><path d="M16 39C10 31 2 24 2 15.500a14 14 0 0 1 28 0C30 24 22 31 16 39Z" fill="${CATS[p.category].color}" stroke="#fff" stroke-width="2"/><text x="16" y="20.500" text-anchor="middle" font-size="${label.length > 2 ? 10 : 14}" font-weight="700" fill="#fff">${label}</text></svg>`,
-      iconSize: [32, 40],
-      iconAnchor: [16, 39],
-    });
-    L.marker([p.lat, p.lng], { icon }).bindTooltip(esc(p.name), { direction: 'top', offset: [0, -36] }).addTo(courseLayer);
+    }));
   });
-  courseMap.fitBounds(L.latLngBounds(points), { paddingTopLeft: [30, 50], paddingBottomRight: [30, 20], maxZoom: 15, animate: false });
+  courseMap.fit(stops, [50, 30, 20, 30], 15);
 }
 
 /* ---------- 코스 보기 ---------- */

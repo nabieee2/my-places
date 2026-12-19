@@ -14,11 +14,6 @@ const CATS = {
 const FILTERS = { all: '전체', ...Object.fromEntries(Object.entries(CATS).map(([k, c]) => [k, c.label])), again: '찜/재방문' };
 // 저장값은 예전 별점과 같은 1~5라서 이전 기록과 백업이 그대로 이어진다
 const RATINGS = { 5: '강력추천', 4: '추천', 3: '쏘쏘', 2: '그저그래', 1: '비추천' };
-// CARTO Positron은 API 키가 필요해져서, 같은 OSM 타일을 CSS로 연하게 만든 모양을 대신 제공한다
-const TILES = {
-  osm: { label: '기본', className: '' },
-  soft: { label: '연한 지도', className: 'soft-tiles' },
-};
 // 카카오 JavaScript 키. 등록한 주소에서만 작동하는 공개용 키이며, 설정 화면에 넣은 키가 있으면 그것을 쓴다
 const KAKAO_KEY = '';
 const KOREA = { center: [36.2, 127.9], zoom: 7 };
@@ -152,51 +147,33 @@ async function reload() {
 
 /* ---------- 지도 ---------- */
 let map;
-let tileLayer;
 const markers = new Map();
 
-function makeTiles() {
-  const t = TILES[prefs.get('tiles', 'osm')] || TILES.osm;
-  // crossOrigin: 서비스 워커가 타일을 용량 낭비 없이 캐시하려면 CORS 응답이어야 한다
-  return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-    maxZoom: 19,
-    crossOrigin: true,
-    className: t.className,
-  });
-}
-function pinIcon(category, wish, selected) {
+/** 핀 모양. 지도의 pin()에 넘길 { html, cls } */function pinShape(category, wish, selected) {
   const inner = wish
     ? '<path d="M16 22s-6-3.6-6-7.6c0-3.6 4.6-4.4 6-1.4 1.4-3 6-2.200 6 1.4 0 4-6 7.600-6 7.600Z" fill="#fff"/>'
     : '<circle cx="16" cy="15.500" r="5" fill="#fff"/>';
-  return L.divIcon({
-    className: `pin${wish ? ' wish' : ''}${selected ? ' selected' : ''}`,
+  return {
+    cls: `pin${wish ? ' wish' : ''}${selected ? ' selected' : ''}`,
     html: `<svg width="32" height="40" viewBox="0 0 32 40"><path d="M16 39C10 31 2 24 2 15.500a14 14 0 0 1 28 0C30 24 22 31 16 39Z" fill="${CATS[category].color}" stroke="#fff" stroke-width="2"/>${inner}</svg>`,
-    iconSize: [32, 40],
-    iconAnchor: [16, 39],
-  });
+  };
 }
-/** 화면 크기가 바뀌면 지도가 탭 위치를 정확히 계산하도록 알려 준다 */
-function watchSize(m) {
-  const ro = new ResizeObserver(() => m.invalidateSize({ animate: false }));
-  ro.observe(m.getContainer());
-  m.on('unload', () => ro.disconnect());
-}
-function initMap() {
-  map = L.map('map', { zoomControl: false }).setView(KOREA.center, KOREA.zoom);
-  watchSize(map);
-  map.attributionControl.setPrefix(false);
-  tileLayer = makeTiles().addTo(map);
-  map.on('click', () => select(null));
+/** 큰 지도를 (다시) 만든다. 지도 모양을 바꿔도 보던 자리를 유지한다 */
+async function initMap() {
+  if (mapStyle() === 'kakao') {
+    await loadKakao().catch((err) => { console.error(err); toast('카카오맵을 열지 못해 기본 지도로 보여요'); });
+  }
+  const at = map ? { ...map.center(), zoom: map.zoom() } : { lat: KOREA.center[0], lng: KOREA.center[1], zoom: KOREA.zoom };
+  map?.remove();
+  markers.clear();
+  map = createMap('map', at.lat, at.lng, at.zoom);
+  map.onTap(() => select(null));
 }
 function renderMarkers() {
   markers.forEach((m) => m.remove());
   markers.clear();
   for (const p of places.filter(matches)) {
-    const m = L.marker([p.lat, p.lng], { icon: pinIcon(p.category, isWish(p), p.id === selectedId), title: p.name })
-      .on('click', () => select(p.id))
-      .addTo(map);
-    markers.set(p.id, m);
+    markers.set(p.id, map.pin(p.lat, p.lng, { ...pinShape(p.category, isWish(p), p.id === selectedId), title: p.name, onTap: () => select(p.id) }));
   }
   if (!markers.has(selectedId)) selectedId = null;
   renderCard();
@@ -206,12 +183,14 @@ function select(id) {
   selectedId = id;
   for (const key of [prev, id]) {
     const p = findPlace(key);
-    if (p && markers.has(key)) markers.get(key).setIcon(pinIcon(p.category, isWish(p), key === id));
+    if (!p || !markers.has(key)) continue;
+    const { html, cls } = pinShape(p.category, isWish(p), key === id);
+    markers.get(key).update(html, cls);
   }
   renderCard();
 }
 function fitAll() {
-  if (places.length) map.fitBounds(L.latLngBounds(places.map((p) => [p.lat, p.lng])), { padding: [60, 80], maxZoom: 14, animate: false });
+  if (places.length) map.fit(places, [80, 60, 80, 60], 14);
 }
 function renderCard() {
   const p = findPlace(selectedId);
@@ -353,7 +332,7 @@ async function renderDetail(id, isCurrent) {
 function showOnMap(p) {
   if (!matches(p)) setFilter('all');
   select(p.id);
-  map.setView([p.lat, p.lng], Math.max(map.getZoom(), 15), { animate: false });
+  map.view(p.lat, p.lng, Math.max(map.zoom(), 15));
   location.hash = '#map';
 }
 
@@ -489,12 +468,9 @@ function closeForm() {
 
 function initPickMap() {
   const has = draft.lat !== null;
-  pickMap = L.map('pick-map', { zoomControl: false })
-    .setView(has ? [draft.lat, draft.lng] : map.getCenter(), has ? 16 : map.getZoom());
-  pickMap.attributionControl.setPrefix(false);
-  watchSize(pickMap);
-  makeTiles().addTo(pickMap);
-  pickMap.on('click', (e) => { const ll = e.latlng.wrap(); setPos(ll.lat, ll.lng); });
+  const at = has ? draft : map.center();
+  pickMap = createMap('pick-map', at.lat, at.lng, has ? 16 : map.zoom());
+  pickMap.onTap((lat, lng) => setPos(lat, lng));
   drawPick();
 }
 function setPos(lat, lng, zoom, approx = false) {
@@ -502,7 +478,7 @@ function setPos(lat, lng, zoom, approx = false) {
   draft.lat = lat;
   draft.lng = lng;
   draft.dirty = true;
-  if (zoom) pickMap.setView([lat, lng], zoom, { animate: false });
+  if (zoom) pickMap.view(lat, lng, zoom);
   drawPick();
 }
 function drawPick() {
@@ -513,7 +489,7 @@ function drawPick() {
   $('#pos-hint').className = `text-sm ${has && draft.approx ? 'font-medium text-neutral-900' : 'text-neutral-500'}`;
   if (!has) return;
   pickMarker?.remove();
-  pickMarker = L.marker([draft.lat, draft.lng], { icon: pinIcon(draft.category, false, false), interactive: false }).addTo(pickMap);
+  pickMarker = pickMap.pin(draft.lat, draft.lng, pinShape(draft.category, false, false));
 }
 async function useCurrentLocation(btn) {
   const d = draft;
@@ -797,7 +773,6 @@ function renderSettings() {
   const visited = places.filter((p) => !isWish(p));
   const last = Number(prefs.get('lastBackup', 0));
   const changed = [...places, ...courses].some((x) => x.updatedAt > last);
-  const tiles = prefs.get('tiles', 'osm');
   const el = $('#view-settings');
   el.innerHTML = `
     <div class="flex flex-col gap-9 px-4 pb-10 pt-5">
@@ -825,8 +800,8 @@ function renderSettings() {
         </div>
       </section>
       <section>
-        <h2 class="text-lg font-bold">카카오 장소 검색</h2>
-        <p class="mt-1 text-sm leading-relaxed text-neutral-600">${kakaoKey() ? '켜져 있어요. 기록을 추가할 때 카카오맵의 장소로 찾아요.' : '카카오 JavaScript 키를 넣으면 식당, 카페, 숙소까지 카카오맵의 장소로 찾아요.'}</p>
+        <h2 class="text-lg font-bold">카카오맵</h2>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">${kakaoKey() ? '켜져 있어요. 장소 검색과 배경 지도에 카카오맵을 써요.' : '카카오 JavaScript 키를 넣으면 식당, 카페, 숙소까지 카카오맵의 장소로 찾아요.'}</p>
         <form id="kakao-form" class="mt-3 flex gap-2">
           <input name="key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="JavaScript 키" aria-label="카카오 JavaScript 키" value="${esc(prefs.get('kakaoKey', ''))}" class="h-11 min-w-0 flex-1 ${inputCls}">
           <button type="submit" class="h-11 shrink-0 rounded-xl bg-neutral-900 px-4 font-medium text-white disabled:opacity-40">저장</button>
@@ -835,7 +810,7 @@ function renderSettings() {
       </section>
       <section>
         <h2 class="mb-3 text-lg font-bold">지도 모양</h2>
-        ${segment('tiles', Object.entries(TILES).map(([k, t]) => [k, t.label]), tiles)}
+        ${segment('tiles', Object.entries(MAP_STYLES).filter(([k]) => k !== 'kakao' || kakaoKey()), mapStyle())}
       </section>
     </div>`;
   el.onclick = async (e) => {
@@ -849,8 +824,7 @@ function renderSettings() {
   el.onchange = async (e) => {
     if (e.target.name === 'tiles') {
       prefs.set('tiles', e.target.value);
-      tileLayer.remove();
-      tileLayer = makeTiles().addTo(map);
+      await redrawMap();
     }
     if (e.target.id === 'import-input' && e.target.files[0]) {
       const file = e.target.files[0];
@@ -860,12 +834,16 @@ function renderSettings() {
   };
 }
 
+async function redrawMap() {
+  await initMap();
+  renderMarkers();
+}
 /** 실제로 검색이 되는 키만 저장한다 */
 async function saveKakaoKey(form) {
   const key = form.key.value.trim();
   const msg = $('#kakao-msg');
   const btn = $('button', form);
-  if (!key) { prefs.set('kakaoKey', ''); renderSettings(); toast('카카오 검색을 껐어요'); return; }
+  if (!key) { prefs.set('kakaoKey', ''); renderSettings(); await redrawMap(); toast('카카오 검색을 껐어요'); return; }
   if (!/^[0-9a-f]{32}$/i.test(key)) { msg.textContent = '키는 영문과 숫자 32자예요. 다시 복사해 주세요.'; return; }
   if (window.kakao?.maps && key !== kakaoKey()) { prefs.set('kakaoKey', key); location.reload(); return; } // 카카오 지도는 한 화면에서 키를 바꿀 수 없다
   btn.disabled = true;
@@ -875,7 +853,8 @@ async function saveKakaoKey(form) {
     await kakaoCall(services, (cb) => new services.Places().keywordSearch('서울시청', cb));
     prefs.set('kakaoKey', key);
     if (form.isConnected) renderSettings();
-    toast('카카오 검색을 켰어요');
+    await redrawMap();
+    toast('카카오맵을 켰어요');
   } catch (err) {
     console.error(err);
     msg.textContent = `연결하지 못했어요. JavaScript 키가 맞는지, 카카오맵 사용 설정이 ON인지, 도메인에 ${location.origin} 을 등록했는지 확인해 주세요.`;
@@ -1066,8 +1045,8 @@ async function onHashChange() {
 /* ---------- 시작 ---------- */
 async function start() {
   $('#btn-locate').innerHTML = icon('locate');
-  initMap();
   renderChips();
+  await initMap();
   document.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-filter]');
     if (chip) setFilter(chip.dataset.filter);
@@ -1079,8 +1058,8 @@ async function start() {
     try {
       const pos = await locate();
       me?.remove();
-      me = L.circleMarker(pos, { radius: 7, color: '#fff', weight: 3, fillColor: '#171717', fillOpacity: 1, interactive: false }).addTo(map);
-      map.setView(pos, 15);
+      me = map.dot(...pos);
+      map.view(...pos, 15);
     } catch (err) { toast(err.message); }
   };
   addEventListener('beforeunload', (e) => { if (draft?.dirty) e.preventDefault(); });

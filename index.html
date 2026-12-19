@@ -27,6 +27,9 @@
     .leaflet-container { font: inherit; }
     .leaflet-control-attribution { font-size: 10px; }
     .soft-tiles { filter: grayscale(.85) brightness(1.08) contrast(.85); }
+    .kakao-map img { max-width: none; } /* Tailwind의 img 기본값이 카카오 지도 조각을 줄이지 않게 */
+    .kakao-pin { display: block; width: 32px; height: 40px; padding: 0; }
+    .kakao-dot { width: 17px; height: 17px; border: 3px solid #fff; border-radius: 50%; background: #171717; box-shadow: 0 1px 3px rgb(0 0 0 / .4); pointer-events: none; }
     .pin { background: none; border: 0; }
     .pin svg { display: block; filter: drop-shadow(0 2px 3px rgb(0 0 0 / .3)); transform-origin: 50% 100%; transition: transform .15s; }
     .pin.wish svg { opacity: .55; }
@@ -89,6 +92,7 @@
   <noscript>이 앱을 쓰려면 JavaScript를 켜 주세요.</noscript>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+  <script src="maps.js"></script>
   <script src="courses.js"></script>
   <script src="app.js"></script>
 </body>
