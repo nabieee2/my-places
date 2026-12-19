@@ -470,7 +470,7 @@ async function searchTap(lat, lng, zoom) {
   showPanel('<p class="px-4 py-3 text-sm text-neutral-500">이 자리의 장소를 찾는 중…</p>');
   let near = [];
   let failed = false;
-  try { near = await kakaoAround(lat, lng, Math.max(40, px * 60)); } catch (err) { console.error(err); failed = true; }
+  try { near = await kakaoAround(lat, lng, Math.max(40, px * 60), px * 18); } catch (err) { console.error(err); failed = true; }
   if (no !== mapSearchNo || selectedId || currentHash !== '#map') return;
   $('#map-results').innerHTML = '';
   if (!near.length) { toast(failed ? '장소를 찾지 못했어요. 인터넷 연결을 확인해 주세요.' : '여기에서는 장소를 못 찾았어요. 아이콘 가까이를 눌러 보세요.'); return; }
@@ -484,7 +484,7 @@ async function searchTap(lat, lng, zoom) {
     if (mapHits.length === 10) break;
   }
   const [a, b] = near;
-  if (mapHits.length === 1 || (a.gap < px * 25 && a.rank * 3 < b.rank)) openHit(mapHits[0]); // 하나로 뚜렷하면 바로 연다
+  if (mapHits.length === 1 || (a.gap < px * 25 && a.rank * 3 < b.rank && !near.some((x) => x !== a && x.known && x.gap < px * 45))) openHit(mapHits[0]); // 하나로 뚜렷하면 바로 연다
   else showHits();
 }
 function openHit({ place, r }) {
@@ -1107,7 +1107,7 @@ const kakaoRow = (r) => ({
   region: kakaoRegion(r.address_name || r.road_address_name), fill: r.place_name, category: /낚시/.test(r.category_name) ? 'fishing' : KAKAO_CATS[r.category_group_code],
 });
 /** 그 자리에서 radius(m) 안에 있는 장소를 가까운 순서로. 지도 글씨로 보이는 명소는 조금 멀어도 앞에 둔다 */
-async function kakaoAround(lat, lng, radius) {
+async function kakaoAround(lat, lng, radius, lift = 0) { // lift(m): 글씨는 아이콘 아래에 있으므로 그만큼 위쪽도 누른 자리로 본다
   const services = await loadKakao();
   const search = new services.Places();
   const options = { location: new window.kakao.maps.LatLng(lat, lng), radius: Math.ceil(radius), size: 15, sort: services.SortBy.DISTANCE };
@@ -1122,7 +1122,7 @@ async function kakaoAround(lat, lng, radius) {
   const rows = [...new Map(lists.flatMap((x) => x.value || []).map((r) => [r.id, r])).values()]
     .filter((r) => !/주차장|전기차|지명|현금인출기|공중전화|화장실/.test(`${r.category_name} ${r.place_name}`));
   const famous = (r) => /관광,명소|문화시설|문화유적|항구|캠핑장|기차역|대형마트|시장|종합병원|대학교/.test(r.category_name);
-  return rows.map((r) => { const row = kakaoRow(r); const gap = metersBetween({ lat, lng }, row); return { row, gap, rank: famous(r) ? gap / 3 : gap }; })
+  return rows.map((r) => { const row = kakaoRow(r); const gap = Math.min(metersBetween({ lat, lng }, row), metersBetween({ lat: lat + lift / 111000, lng }, row)); return { row, gap, known: famous(r), rank: famous(r) ? gap / 3 : gap }; })
     .filter((x) => x.gap <= radius).sort((a, b) => a.rank - b.rank);
 }
 /** near({lat,lng})가 있으면 그 10km 안의 결과를 먼저, 이름이 똑같은 곳은 어디든 맨 위에 보여 준다 */
