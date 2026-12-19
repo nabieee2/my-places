@@ -9,7 +9,7 @@ let courseLayer = []; // 코스 지도에 그린 선과 핀
 const findCourse = (id) => courses.find((c) => c.id === id);
 const courseName = (c) => c.name || '이름 없는 코스';
 const courseStops = (c) => c.days.flat().map(findPlace).filter(Boolean);
-const courseIsEmpty = (c) => !c.name && !c.memo && !c.days.flat().length;
+const courseIsEmpty = (c) => !c.name && !c.memo && !c.start && !c.days.flat().length;
 
 function closeCourse() {
   clearTimeout(roadTimer);

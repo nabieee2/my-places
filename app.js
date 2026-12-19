@@ -99,7 +99,8 @@ function ask(title, body, buttons) {
       const btn = e.target.closest('[data-i]');
       if (btn) { dlg.close(); resolve(buttons[btn.dataset.i].value); }
     };
-    dlg.oncancel = () => resolve(null); // Esc, 휴대폰 뒤로 가기
+    dlg.oncancel = null;
+    dlg.onclose = () => { if (dlg.open) return; dlg.onclose = null; resolve(null); }; // Esc, 휴대폰 뒤로 가기
     dlg.showModal();
   });
 }
@@ -251,7 +252,7 @@ function groupPlaces(list, zoom) {
 function drawPins() {
   markers.forEach((m) => m.remove());
   markers.clear();
-  for (const items of groupPlaces(places.filter(matches), map.zoom())) {
+  for (const items of groupPlaces(places.filter((p) => matches(p) || p.id === selectedId), map.zoom())) {
     const [p] = items;
     if (items.length === 1) {
       markers.set(p.id, map.pin(p.lat, p.lng, { ...pinShape(p.category, isWish(p), p.id === selectedId, p.preset), title: p.name, onTap: () => select(p.id) }));
@@ -409,14 +410,20 @@ function textMatches(fields, q) {
   return text.includes(plain(q)) || q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => text.includes(w));
 }
 /** 검색 결과와 같은 곳을 이미 기록했으면 그 기록 */
-function recordedAt(name, lat, lng, list = places.filter((p) => !p.preset)) {
+function recordedAt(name, lat, lng, list = places.filter((p) => !p.preset), strict = false) {
   const n = plain(name);
   return list.find((p) => {
     const m = plain(p.name);
     const gap = metersBetween(p, { lat, lng });
-    return (m === n && gap < 2000) || (gap < 100 && (m.includes(n) || n.includes(m)));
+    if (m === n) return gap < 2000;
+    if (gap >= 100 || !(m.includes(n) || n.includes(m))) return false;
+    if (!strict) return true;
+    const [a, b] = [m, n].map((x) => x.replace(plain(p.region), '').length); // '경주 불국사'와 '불국사'는 같고, '오동도'와 '오동도횟집'은 다르다
+    return Math.min(a, b) / Math.max(a, b) >= 0.7;
   });
 }
+/** 지도에서 찾은 곳이 이미 앱에 있으면 그 장소. 내 기록이 먼저다 */
+const placeAt = (r) => recordedAt(r.name, r.lat, r.lng, ownPlaces(), true) || recordedAt(r.name, r.lat, r.lng, places, true);
 const showPanel = (html) => { $('#map-results').innerHTML = `<div class="max-h-[45vh] overflow-y-auto rounded-2xl bg-white shadow-lg">${html}</div>`; };
 function showHits() {
   const row = (i, name, sub, tag) => `<li><button type="button" data-hit="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
@@ -442,10 +449,10 @@ async function searchMap() {
   let rows = [];
   let failed = false;
   try { rows = await findPlaces(q, isCurrent, map.zoom() >= 12 ? map.center() : null); } catch (err) { console.error(err); failed = true; }
-  if (!isCurrent()) return;
+  if (!isCurrent() || selectedId) return; // 기다리는 동안 다른 핀을 눌렀다
   const fresh = [];
   for (const r of rows) {
-    const place = r.name && (recordedAt(r.name, r.lat, r.lng) || recordedAt(r.name, r.lat, r.lng, places));
+    const place = r.name && placeAt(r);
     if (!place) fresh.push({ r }); else if (!mine.includes(place)) mine.push(place);
   }
   mapHits = [...mine.map((place) => ({ place })), ...fresh];
@@ -459,25 +466,27 @@ function tapMap(lat, lng) {
   clearTimeout(tapTimer);
   const open = Boolean($('#map-results').innerHTML);
   const zoom = map.zoom();
+  const quiet = Boolean(selectedId || found);
   mapSearchNo++;
   select(null);
   if (open || zoom < TAP_ZOOM || map.kind !== 'kakao') return; // 결과가 열려 있으면 닫기만 한다
-  tapTimer = setTimeout(() => { if (map.zoom() === zoom && currentHash === '#map') searchTap(lat, lng, zoom); }, 280); // 두 번 눌러 확대하는 것과 가른다
+  tapTimer = setTimeout(() => { if (map.zoom() === zoom && currentHash === '#map') searchTap(lat, lng, zoom, quiet); }, 280); // 두 번 눌러 확대하는 것과 가른다
 }
-async function searchTap(lat, lng, zoom) {
+async function searchTap(lat, lng, zoom, quiet) { // quiet: 카드를 닫으려고 누른 것일 수 있어 못 찾아도 알리지 않는다
   const no = ++mapSearchNo;
   const px = 156543 * Math.cos(lat * Math.PI / 180) / 2 ** zoom; // 화면 한 점이 몇 m인지
   showPanel('<p class="px-4 py-3 text-sm text-neutral-500">이 자리의 장소를 찾는 중…</p>');
   let near = [];
   let failed = false;
   try { near = await kakaoAround(lat, lng, Math.max(40, px * 60), px * 18); } catch (err) { console.error(err); failed = true; }
-  if (no !== mapSearchNo || selectedId || currentHash !== '#map') return;
-  $('#map-results').innerHTML = '';
-  if (!near.length) { toast(failed ? '장소를 찾지 못했어요. 인터넷 연결을 확인해 주세요.' : '여기에서는 장소를 못 찾았어요. 아이콘 가까이를 눌러 보세요.'); return; }
+  if (no !== mapSearchNo) return;
+  $('#map-results').innerHTML = ''; // 다른 화면에 가 있어도 '찾는 중'은 지운다
+  if (selectedId || currentHash !== '#map') return;
+  if (!near.length) { if (!quiet) toast(failed ? '장소를 찾지 못했어요. 인터넷 연결을 확인해 주세요.' : '여기에서는 장소를 못 찾았어요. 아이콘 가까이를 눌러 보세요.'); return; }
   const seen = new Set();
   mapHits = [];
   for (const { row: r } of near) {
-    const place = recordedAt(r.name, r.lat, r.lng) || recordedAt(r.name, r.lat, r.lng, places);
+    const place = placeAt(r);
     if (place && seen.has(place.id)) continue;
     if (place) seen.add(place.id);
     mapHits.push(place ? { place } : { r });
@@ -945,6 +954,9 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     // 휴대폰 키보드의 검색/엔터 키도 폼 제출로 들어온다 (한글 조합 중에도 안정적)
     if (document.activeElement?.id === 'place-q') searchPlace(); else saveForm(form);
   };
+  form.onkeydown = (e) => { // 글을 쓰다 엔터를 누르면 저장하지 않고 키보드만 내린다
+    if (e.key === 'Enter' && !e.isComposing && e.target.matches('input[name]:not([type])')) { e.preventDefault(); e.target.blur(); }
+  };
   form.oninput = (e) => { if (e.target.id !== 'place-q') touch(); };
   form.onchange = (e) => {
     if (e.target.name === 'status') { draft.status = e.target.value; renderStatus(); }
@@ -967,7 +979,7 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     if (remove) { draft.photos = draft.photos.filter((p) => p.id !== remove); touch(); renderDraftPhotos(); }
     if (result) pickResult(searchResults[result], form);
   };
-  if (chosen) pickResult(chosen.r, form);
+  if (chosen) { pickResult(chosen.r, form); draft.dirty = false; clearTimeout(draftTimer); } // 직접 적은 것이 없으면 그냥 나갈 수 있게
 }
 function closeForm() {
   if (!draft) return;
@@ -1751,6 +1763,7 @@ function joinPlace(mine, other) {
   const visited = !isWish(mine) || !isWish(other);
   return {
     ...mine,
+    ...(!mine.photos.length && { photos: other.photos, thumb: other.thumb }),
     status: visited ? 'visited' : 'wish',
     ...withVisits([...visitsOf(mine), ...visitsOf(other)]),
     rating: mine.rating || other.rating,
@@ -1821,7 +1834,11 @@ async function importBackup(file) {
         if (!same || incoming.has(same.id)) continue;
         incoming.delete(id);
         for (const [raw, to] of ids) if (to === id) ids.set(raw, same.id);
-        if (same.createdAt !== place.createdAt) joined.push(joinPlace(same, place));
+        if (same.createdAt !== place.createdAt) {
+          const next = joinPlace(same, place);
+          const text = (p) => JSON.stringify({ ...p, visits: visitsOf(p), updatedAt: 0 });
+          if (text(next) !== text(same)) joined.push({ next, photos: same.photos.length ? [] : photos }); // 더할 것이 있을 때만
+        }
         else if (same.updatedAt < place.updatedAt) incoming.set(same.id, { place: { ...place, id: same.id }, photos });
       }
     }
@@ -1832,7 +1849,7 @@ async function importBackup(file) {
     await tx('readwrite', (store, photoStore, courseStore) => {
       if (mode === 'replace') { store.clear(); photoStore.clear(); courseStore.clear(); }
       newCourses.forEach((c) => courseStore.put(c));
-      joined.forEach((p) => { store.put(p); count++; });
+      joined.forEach(({ next, photos }) => { store.put(next); photos.forEach((p) => photoStore.put(p)); count++; });
       for (const { place, photos } of incoming.values()) {
         const mine = mode === 'merge' ? findPlace(place.id) : null;
         if (mine && mine.updatedAt >= place.updatedAt) continue;
@@ -1975,7 +1992,7 @@ async function start() {
       me = map.dot(...pos);
       setMyPos(pos);
       map.view(...pos, 15);
-    } catch (err) { toast(err.message); }
+    } catch (err) { toast(err.message.replace(' 지도를 탭해 주세요.', ' 잠시 뒤 다시 눌러 주세요.')); }
   };
 
   try {
