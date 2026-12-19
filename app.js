@@ -374,7 +374,7 @@ async function renderForm(id, markVisited, isCurrent) {
 
       <div class="flex flex-col gap-2">
         <div class="flex gap-2">
-          <input id="place-q" type="search" enterkeyhint="search" placeholder="가게 이름이나 주소로 찾기" aria-label="위치 검색" class="h-11 min-w-0 flex-1 ${inputCls}">
+          <input id="place-q" type="search" enterkeyhint="search" placeholder="주소나 장소 이름으로 찾기" aria-label="주소나 장소 이름으로 위치 찾기" class="h-11 min-w-0 flex-1 ${inputCls}">
           <button type="button" data-act="search" class="h-11 shrink-0 rounded-xl bg-neutral-100 px-4 font-medium">검색</button>
         </div>
         <div id="place-results"></div>
@@ -426,16 +426,18 @@ async function renderForm(id, markVisited, isCurrent) {
   renderDraftPhotos();
 
   const form = $('form', el);
-  form.onsubmit = (e) => { e.preventDefault(); saveForm(form); };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    // 휴대폰 키보드의 검색/엔터 키도 폼 제출로 들어온다 (한글 조합 중에도 안정적)
+    if (document.activeElement?.id === 'place-q') searchPlace(); else saveForm(form);
+  };
   form.oninput = (e) => { if (e.target.id !== 'place-q') draft.dirty = true; };
   form.onchange = (e) => {
     if (e.target.name === 'status') { draft.status = e.target.value; renderStatus(); }
     if (e.target.name === 'category') { draft.category = e.target.value; drawPick(); }
     if (e.target.id === 'photo-input') addPhotos([...e.target.files]);
   };
-  $('#place-q').onkeydown = (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); if (!e.isComposing) searchPlace(); }
-  };
+
   form.onclick = (e) => {
     const btn = e.target.closest('button');
     if (!btn) return;
@@ -467,7 +469,8 @@ function initPickMap() {
   pickMap.on('click', (e) => { const ll = e.latlng.wrap(); setPos(ll.lat, ll.lng); });
   drawPick();
 }
-function setPos(lat, lng, zoom) {
+function setPos(lat, lng, zoom, approx = false) {
+  draft.approx = approx;
   draft.lat = lat;
   draft.lng = lng;
   draft.dirty = true;
@@ -476,7 +479,10 @@ function setPos(lat, lng, zoom) {
 }
 function drawPick() {
   const has = draft.lat !== null;
-  $('#pos-hint').textContent = has ? '위치를 찍었어요. 다른 곳을 탭하면 옮겨져요.' : '지도를 탭해서 위치를 찍어 주세요.';
+  $('#pos-hint').textContent = !has ? '주소로 찾거나 지도를 탭해서 위치를 찍어 주세요.'
+    : draft.approx ? '정확한 번지를 못 찾아 근처에 찍었어요. 지도를 탭해서 맞춰 주세요.'
+    : '위치를 찍었어요. 다른 곳을 탭하면 옮겨져요.';
+  $('#pos-hint').className = `text-sm ${has && draft.approx ? 'font-medium text-neutral-900' : 'text-neutral-500'}`;
   if (!has) return;
   pickMarker?.remove();
   pickMarker = L.marker([draft.lat, draft.lng], { icon: pinIcon(draft.category, false, false), interactive: false }).addTo(pickMap);
@@ -491,42 +497,76 @@ async function useCurrentLocation(btn) {
   btn.disabled = false;
 }
 
-let searchResults = [];
+let searchResults = []; // { r: 검색 결과, approx: 번지까지 일치하지 않음 }
 let lastSearch = 0;
+const AREA = ['highway', 'place', 'boundary', 'landuse', 'natural'];
+
+/** 우편번호, 괄호, 층/호수는 지도 검색을 방해하므로 뺀다 */
+const cleanQuery = (q) => q
+  .replace(/\([^)]*\)/g, ' ').replace(/,/g, ' ').replace(/\s+/g, ' ').trim()
+  .replace(/^\d{5}\s+/, '')
+  .replace(/\s(지하\s?|B)?\d+(층|호)(\s.*)?$/i, '');
+
 /** Nominatim 이용 정책: 초당 1회 이하, 자동완성 금지 → 버튼/엔터로만 검색 */
+async function geocode(q) {
+  const wait = lastSearch + 1100 - Date.now();
+  lastSearch = Math.max(Date.now(), lastSearch + 1100);
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  const params = new URLSearchParams({ q, format: 'jsonv2', limit: '5', addressdetails: '1', 'accept-language': 'ko' });
+  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`);
+  if (!res.ok) throw new Error(`search ${res.status}`);
+  return res.json();
+}
 async function searchPlace() {
-  const q = $('#place-q').value.trim();
-  if (!q || Date.now() - lastSearch < 1100) return;
-  lastSearch = Date.now();
+  const input = $('#place-q');
+  const q = cleanQuery(input.value);
+  if (!q || draft.searching) return;
   const d = draft;
   const box = $('#place-results');
+  d.searching = true;
+  input.blur(); // 키보드를 내려 결과가 보이게
   box.innerHTML = '<p class="py-2 text-sm text-neutral-500">찾는 중…</p>';
   try {
-    const params = new URLSearchParams({ q, format: 'jsonv2', limit: '5', addressdetails: '1', 'accept-language': 'ko' });
-    const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`);
-    if (!res.ok) throw new Error(res.status);
-    const found = await res.json();
-    if (draft !== d) return;
-    searchResults = found;
+    // 없으면 뒤에서부터 한 단어씩 줄여 근처라도 찾는다 (최대 3번)
+    const words = q.split(' ');
+    const number = /^(\d+(-\d+)?)(번지)?$/.exec(words.at(-1))?.[1];
+    let found = [];
+    let used = words.length;
+    for (let tries = 0; tries < 3 && used > 0; tries++, used--) {
+      found = await geocode(words.slice(0, used).join(' '));
+      if (draft !== d) return;
+      if (found.length) break;
+    }
+    const shortened = used < words.length;
+    searchResults = found.map((r) => ({
+      r, isAddress: Boolean(number), approx: shortened || Boolean(number && r.address?.house_number !== number),
+    }));
     box.innerHTML = found.length
-      ? `<ul class="divide-y divide-neutral-100 rounded-xl ring-1 ring-neutral-200">${found.map((r, i) => `
+      ? `<ul class="divide-y divide-neutral-100 rounded-xl ring-1 ring-neutral-200">${searchResults.map(({ r, approx }, i) => `
           <li><button type="button" data-result="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
-            <span class="block truncate font-medium">${esc(r.name || r.display_name.split(',')[0])}</span>
-            <span class="block truncate text-sm text-neutral-500">${esc(r.display_name)}</span></button></li>`).join('')}</ul>`
-      : '<p class="py-2 text-sm text-neutral-500">결과가 없어요. 동네 이름으로 찾은 뒤 지도를 탭해 보세요.</p>';
-  } catch {
+            <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(r.name || r.display_name.split(',')[0])}</span>${approx ? '<span class="shrink-0 text-sm text-neutral-500">근처</span>' : ''}</span>
+            <span class="block truncate text-sm text-neutral-500">${esc(shortAddress(r))}</span></button></li>`).join('')}</ul>`
+      : '<p class="py-2 text-sm text-neutral-500">결과가 없어요. 동네나 도로 이름으로 찾은 뒤 지도를 탭해 보세요.</p>';
+  } catch (err) {
+    console.error(err);
     if (draft === d) box.innerHTML = '<p class="py-2 text-sm text-neutral-500">검색하지 못했어요. 인터넷 연결을 확인하거나 지도를 탭해 주세요.</p>';
-  }
+  } finally { d.searching = false; }
 }
-function pickResult(r, form) {
-  setPos(Number(r.lat), Number(r.lon), 17);
+/** "번지, 도로, 동, 시, 우편번호, 대한민국" → 한국식 순서 */
+function shortAddress(r) {
+  const parts = r.display_name.split(', ');
+  if (r.address?.country_code !== 'kr') return r.display_name;
+  return parts.filter((p) => p !== '대한민국' && !/^\d{5}$/.test(p)).reverse().join(' ');
+}
+function pickResult({ r, approx, isAddress }, form) {
+  setPos(Number(r.lat), Number(r.lon), approx ? 16 : 17, approx);
   const a = r.address || {};
   const region = a.city || a.town || a.county || a.province || a.state || '';
-  if (!form.name.value && r.name) form.name.value = r.name.slice(0, 60);
+  // 도로나 동네 이름이 장소명으로 들어가지 않게, 가게/명소를 이름으로 찾았을 때만 채운다
+  if (!form.elements.name.value && r.name && !approx && !isAddress && !AREA.includes(r.category)) form.elements.name.value = r.name.slice(0, 60);
   if (!form.region.value) form.region.value = region.replace(/(특별자치시|특별자치도|특별시|광역시|시|군)$/, '').slice(0, 20);
   $('#place-results').innerHTML = '';
 }
-
 function renderStatus() {
   $('#visited-fields').style.display = draft.status === 'wish' ? 'none' : '';
 }
