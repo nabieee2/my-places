@@ -214,7 +214,7 @@ async function initMap() {
   map?.remove();
   markers.clear();
   map = createMap('map', at.lat, at.lng, at.zoom);
-  map.onTap(() => select(null));
+  map.onTap(tapMap);
   map.onZoom(drawPins);
 }
 const CLUSTER_PX = 56; // 화면에서 이보다 가까운 핀은 하나로 묶는다
@@ -367,7 +367,7 @@ function renderCard() {
   } else if (found) {
     const { name, sub, category } = found.r;
     box.innerHTML = `<div class="rounded-2xl bg-white p-4 shadow-lg">
-      <p class="truncate font-semibold">${esc(name)}</p>
+      <p class="flex items-center gap-2"><span class="min-w-0 flex-1 truncate font-semibold">${esc(name)}</span><button type="button" data-unfound aria-label="닫기" class="-my-3 -mr-3 flex h-11 w-11 shrink-0 items-center justify-center text-neutral-500">${icon('close', 'h-5 w-5')}</button></p>
       <p class="mt-0.5 truncate text-sm text-neutral-500">${category ? `${CATS[category].label} · ` : ''}${esc(sub)}</p>
       <div class="mt-3 grid grid-cols-2 gap-2">
         <button type="button" data-found="visited" class="h-11 rounded-xl bg-neutral-900 font-medium text-white">다녀왔어요</button>
@@ -452,11 +452,46 @@ async function searchMap() {
   if (mapHits.length) showHits();
   else showPanel(`<p class="px-4 py-3 text-sm text-neutral-500">${failed ? '검색하지 못했어요. 인터넷 연결을 확인해 주세요.' : '결과가 없어요. 다른 이름이나 주소로 찾아 보세요.'}</p>`);
 }
+const TAP_ZOOM = 14; // 장소 이름이 지도에 보이기 시작하는 단계
+let tapTimer;
+/** 지도의 글씨는 그림이라 눌리지 않는다. 누른 자리 둘레의 장소를 찾아 보여 준다 */
+function tapMap(lat, lng) {
+  clearTimeout(tapTimer);
+  const open = Boolean($('#map-results').innerHTML);
+  const zoom = map.zoom();
+  mapSearchNo++;
+  select(null);
+  if (open || zoom < TAP_ZOOM || map.kind !== 'kakao') return; // 결과가 열려 있으면 닫기만 한다
+  tapTimer = setTimeout(() => { if (map.zoom() === zoom && currentHash === '#map') searchTap(lat, lng, zoom); }, 280); // 두 번 눌러 확대하는 것과 가른다
+}
+async function searchTap(lat, lng, zoom) {
+  const no = ++mapSearchNo;
+  const px = 156543 * Math.cos(lat * Math.PI / 180) / 2 ** zoom; // 화면 한 점이 몇 m인지
+  showPanel('<p class="px-4 py-3 text-sm text-neutral-500">이 자리의 장소를 찾는 중…</p>');
+  let near = [];
+  let failed = false;
+  try { near = await kakaoAround(lat, lng, Math.max(40, px * 60)); } catch (err) { console.error(err); failed = true; }
+  if (no !== mapSearchNo || selectedId || currentHash !== '#map') return;
+  $('#map-results').innerHTML = '';
+  if (!near.length) { toast(failed ? '장소를 찾지 못했어요. 인터넷 연결을 확인해 주세요.' : '여기에서는 장소를 못 찾았어요. 아이콘 가까이를 눌러 보세요.'); return; }
+  const seen = new Set();
+  mapHits = [];
+  for (const { row: r } of near) {
+    const place = recordedAt(r.name, r.lat, r.lng) || recordedAt(r.name, r.lat, r.lng, places);
+    if (place && seen.has(place.id)) continue;
+    if (place) seen.add(place.id);
+    mapHits.push(place ? { place } : { r });
+    if (mapHits.length === 10) break;
+  }
+  const [a, b] = near;
+  if (mapHits.length === 1 || (a.gap < px * 25 && a.rank * 3 < b.rank)) openHit(mapHits[0]); // 하나로 뚜렷하면 바로 연다
+  else showHits();
+}
 function openHit({ place, r }) {
   if (place) { showOnMap(place); return; }
   select(null);
   found = { r, pin: map.pin(r.lat, r.lng, pinShape(r.category || 'etc', false, true)) };
-  map.view(r.lat, r.lng, 16);
+  map.view(r.lat, r.lng, Math.max(map.zoom(), 16));
   renderCard();
 }
 function initMapSearch() {
@@ -472,6 +507,7 @@ function initMapSearch() {
     const spot = findPlace(e.target.closest('[data-spot]')?.dataset.spot);
     if (spot) { showOnMap(spot); return; }
     if (e.target.closest('[data-choose]')) { chooseSeason(thisMonth()); return; }
+    if (e.target.closest('[data-unfound]')) { select(null); return; }
     const status = e.target.closest('[data-found]')?.dataset.found;
     if (!status || !found) return;
     toRecord = { r: found.r, status };
@@ -1066,6 +1102,29 @@ function kakaoRegion(address) {
   if (/[시군]$/.test(second)) return shortRegion(second);
   return first.startsWith('전남광주') ? '광주' : shortRegion(first);
 }
+const kakaoRow = (r) => ({
+  name: r.place_name, sub: r.road_address_name || r.address_name, lat: Number(r.y), lng: Number(r.x), approx: false,
+  region: kakaoRegion(r.address_name || r.road_address_name), fill: r.place_name, category: /낚시/.test(r.category_name) ? 'fishing' : KAKAO_CATS[r.category_group_code],
+});
+/** 그 자리에서 radius(m) 안에 있는 장소를 가까운 순서로. 지도 글씨로 보이는 명소는 조금 멀어도 앞에 둔다 */
+async function kakaoAround(lat, lng, radius) {
+  const services = await loadKakao();
+  const search = new services.Places();
+  const options = { location: new window.kakao.maps.LatLng(lat, lng), radius: Math.ceil(radius), size: 15, sort: services.SortBy.DISTANCE };
+  const areas = await kakaoCall(services, (cb) => new services.Geocoder().coord2RegionCode(lng, lat, cb)).catch(() => []);
+  // 동네 이름으로 찾으면 그 동네의 장소가 종류와 상관없이 나온다. 바다 위처럼 동네가 없는 곳은 종류로 찾는다
+  const words = [...new Set([...areas.map((a) => a.region_3depth_name.split(' ').at(-1)), ...areas.map((a) => a.region_4depth_name), '관광지', '항'].filter(Boolean))];
+  const lists = await Promise.allSettled([
+    ...words.map((w) => kakaoCall(services, (cb) => search.keywordSearch(w, cb, options))),
+    ...['AT4', 'CT1', 'AD5', 'FD6', 'CE7'].map((c) => kakaoCall(services, (cb) => search.categorySearch(c, cb, options))),
+  ]);
+  if (lists.every((x) => x.status === 'rejected')) throw lists[0].reason;
+  const rows = [...new Map(lists.flatMap((x) => x.value || []).map((r) => [r.id, r])).values()]
+    .filter((r) => !/주차장|전기차|지명|현금인출기|공중전화|화장실/.test(`${r.category_name} ${r.place_name}`));
+  const famous = (r) => /관광,명소|문화시설|문화유적|항구|캠핑장|기차역|대형마트|시장|종합병원|대학교/.test(r.category_name);
+  return rows.map((r) => { const row = kakaoRow(r); const gap = metersBetween({ lat, lng }, row); return { row, gap, rank: famous(r) ? gap / 3 : gap }; })
+    .filter((x) => x.gap <= radius).sort((a, b) => a.rank - b.rank);
+}
 /** near({lat,lng})가 있으면 그 10km 안의 결과를 먼저, 이름이 똑같은 곳은 어디든 맨 위에 보여 준다 */
 async function searchKakao(q, near) {
   const services = await loadKakao();
@@ -1077,10 +1136,7 @@ async function searchKakao(q, near) {
   const unique = [...new Map(lists.flat().map((r) => [r.id, r])).values()];
   const same = (r) => r.place_name.replace(/\s/g, '') === q.replace(/\s/g, '');
   const places = near ? [...unique.filter(same), ...unique.filter((r) => !same(r))] : unique;
-  const rows = places.map((r) => ({
-    name: r.place_name, sub: r.road_address_name || r.address_name, lat: Number(r.y), lng: Number(r.x), approx: false,
-    region: kakaoRegion(r.address_name || r.road_address_name), fill: r.place_name, category: /낚시/.test(r.category_name) ? 'fishing' : KAKAO_CATS[r.category_group_code],
-  }));
+  const rows = places.map(kakaoRow);
   // 번지로 끝나는 검색은 그 주소 자체를 맨 위에 보여 준다
   if (!rows.length || /\d(번지)?$/.test(q)) {
     const found = await kakaoCall(services, (cb) => new services.Geocoder().addressSearch(q, cb));
