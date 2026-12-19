@@ -414,10 +414,11 @@ function renderCourseEdit(id) {
     }
     if (act === 'add-day') c.days.push([]);
     if (act === 'remove-day') c.days.splice(day, 1);
+    const before = [...c.days[day] || []];
     if (act === 'remove') c.days[day].splice(i, 1);
     if (act === 'sort') { sortDay(c, day, refresh, btn); return; }
     if (act === 'unsort') c.days[day] = lastSort.before;
-    lastSort = null;
+    lastSort = act === 'remove' ? { c, day, before, label: '뺀 곳 되돌리기' } : null; // 실수로 뺐을 때
     if (act === 'up' || act === 'down') moveStop(c, day, i, act);
     saveCourse(c);
     refresh();
@@ -519,7 +520,7 @@ function renderCourseDays(c) {
       }).join('')}</ol>
       <div class="mt-2 flex gap-2">
         <button type="button" data-act="pick" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">장소 담기</button>
-        ${lastSort?.c === c && lastSort.day === day ? `<button type="button" data-act="unsort" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">순서 되돌리기</button>`
+        ${lastSort?.c === c && lastSort.day === day ? `<button type="button" data-act="unsort" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">${lastSort.label || '순서 되돌리기'}</button>`
           : ids.length > (day ? 1 : 2) ? `<button type="button" data-act="sort" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">빠른 순서로</button>` : ''}
       </div>
     </section>`).join('') + '<button type="button" data-act="add-day" class="h-11 rounded-xl font-medium text-neutral-600 ring-1 ring-neutral-200">하루 추가</button>';
@@ -622,7 +623,7 @@ const coursesWithout = (placeId) => courses
 
 /** 백업 속 코스를 검사해 안전한 형태로. knows(id)가 참인 장소만 남긴다. */
 function cleanCourse(r, knows) {
-  if (!r || typeof r !== 'object' || !/^[a-z0-9]{1,40}$/.test(r.id) || !Array.isArray(r.days)) return null;
+  if (!r || typeof r !== 'object' || !/^[a-z0-9_-]{1,40}$/i.test(r.id) || !Array.isArray(r.days)) return null;
   const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
   const time = (v) => (Number.isFinite(v) ? v : Date.now());
   const days = r.days.filter(Array.isArray).slice(0, 60).map((d) => d.filter((id) => typeof id === 'string' && knows(id)));

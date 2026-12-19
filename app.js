@@ -43,6 +43,17 @@ function withVisits(dates) {
   return { visits, date: visits.at(-1) || '' };
 }
 
+/** 이어진 날은 한 번의 여행으로 묶는다. [[첫날, 마지막 날], ...] 오래된 순서 */
+function tripsOf(p) {
+  const trips = [];
+  for (const d of visitsOf(p)) {
+    const last = trips.at(-1);
+    if (last && Date.parse(d) - Date.parse(last[1]) <= 86400000) last[1] = d; else trips.push([d, d]);
+  }
+  return trips;
+}
+const tripText = ([from, to]) => (from === to ? prettyDate(from) : `${prettyDate(from)} ~ ${prettyDate(from.slice(0, 4) === to.slice(0, 4) ? to.slice(5) : to)}`);
+
 const ICON_PATHS = {
   map: '<path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4Zm0 0v13.5m6-11V20"/>',
   star: '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.100 1 5.800-5.200-2.700-5.200 2.700 1-5.800L3.500 9.700l5.900-.9L12 3.500Z"/>',
@@ -426,7 +437,7 @@ async function searchMap() {
   showPanel('<p class="px-4 py-3 text-sm text-neutral-500">찾는 중…</p>');
   // "여수 향일암"처럼 지역을 함께 써도 내 기록을 찾는다
   const words = q.split(' ').length;
-  const mine = places.filter((p) => textMatches(words > 1 ? [p.region, p.name] : [p.name], q))
+  const mine = places.filter((p) => (!p.preset || isNewSpot(p)) && textMatches(words > 1 ? [p.region, p.name] : [p.name], q))
     .sort((a, b) => Boolean(a.preset) - Boolean(b.preset)).slice(0, 5);
   let rows = [];
   let failed = false;
@@ -476,7 +487,7 @@ function placeSummary(p, gap = '') {
   const thumb = p.thumb
     ? `<img src="${esc(p.thumb)}" alt="" class="h-16 w-16 shrink-0 rounded-xl object-cover">`
     : `<span class="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-neutral-100 text-sm font-medium" style="color:${c.color}">${c.label}</span>`;
-  const times = visitsOf(p).length;
+  const times = tripsOf(p).length;
   const meta = [gap, p.region, p.preset ? p.when : isWish(p) ? '' : prettyDate(p.date), times > 1 ? `${times}번`  : ''].filter(Boolean).map(esc).join(' · ');
   return `${thumb}
     <span class="min-w-0 flex-1">
@@ -616,8 +627,8 @@ async function renderDetail(id, isCurrent) {
       ${p.summary ? `<p class="mt-5 break-words text-lg leading-relaxed">${esc(p.summary)}</p>` : ''}
       ${p.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(p.memo)}</p>` : ''}
       ${isWish(p) ? '' : `<button type="button" data-act="visits" class="mt-5 block w-full rounded-xl bg-neutral-100 px-4 py-3 text-left active:bg-neutral-200">
-        <span class="flex justify-between text-sm text-neutral-500"><span>다녀온 날${visitsOf(p).length > 1 ? ` · ${visitsOf(p).length}번` : ''}</span><span class="font-medium text-neutral-900">${visitsOf(p).length ? '또 갔어요' : '적기'}</span></span>
-        ${visitsOf(p).length ? `<span class="mt-1 block font-medium leading-relaxed">${[...visitsOf(p)].reverse().map((d) => `<span class="inline-block whitespace-nowrap pr-3">${prettyDate(d)}</span>`).join('')}</span>` : ''}</button>`}
+        <span class="flex justify-between text-sm text-neutral-500"><span>다녀온 날${tripsOf(p).length > 1 ? ` · ${tripsOf(p).length}번` : ''}</span><span class="font-medium text-neutral-900">${visitsOf(p).length ? '또 갔어요' : '적기'}</span></span>
+        ${visitsOf(p).length ? `<span class="mt-1 block font-medium leading-relaxed">${tripsOf(p).reverse().map((d) => `<span class="inline-block whitespace-nowrap pr-3">${tripText(d)}</span>`).join('')}</span>` : ''}</button>`}
       <button type="button" data-act="when" class="${isWish(p) ? 'mt-5' : 'mt-2'} block w-full rounded-xl bg-neutral-100 px-4 py-3 text-left active:bg-neutral-200">
         <span class="flex justify-between text-sm text-neutral-500"><span>언제 가면 좋아요</span><span class="font-medium text-neutral-900">${p.when || seasonText(p) ? '고치기' : '적기'}</span></span>
         ${p.when ? `<span class="mt-1 block break-words font-medium">${esc(p.when)}</span>` : ''}${seasonText(p) ? `<span class="mt-1 block text-sm text-neutral-700">${esc(seasonText(p))}</span>` : ''}</button>
@@ -673,6 +684,8 @@ function showOnMap(p, replace = false) {
 function editVisits(id, done) {
   const dlg = $('#dialog');
   let changed = false;
+  let asking = ''; // 지울지 묻고 있는 날
+  let picked = false; // 날짜를 골라 놓고 아직 추가하지 않았는지
   dlg.innerHTML = `
     <h2 id="dialog-title" class="text-lg font-semibold">다녀온 날</h2>
     <form novalidate class="mt-4 flex gap-2">
@@ -684,8 +697,10 @@ function editVisits(id, done) {
     <button type="button" data-close class="mt-3 h-11 w-full rounded-xl bg-neutral-100 font-medium">완료</button>`;
   const draw = () => {
     const days = [...visitsOf(findPlace(id))].reverse();
-    $('ul', dlg).innerHTML = days.map((d) => `<li class="flex items-center justify-between"><span class="font-medium">${prettyDate(d)}</span>
-      <button type="button" data-drop="${d}" aria-label="${prettyDate(d)} 빼기" class="h-11 w-11 text-lg text-neutral-600">✕</button></li>`).join('')
+    $('ul', dlg).innerHTML = days.map((d) => (d === asking ? `<li class="flex items-center justify-between gap-2"><span class="font-medium">${prettyDate(d)}</span>
+      <span class="flex gap-2"><button type="button" data-sure="${d}" class="my-1 h-11 rounded-xl bg-red-600 px-4 font-medium text-white">지우기</button><button type="button" data-keep class="my-1 h-11 rounded-xl bg-neutral-100 px-4 font-medium">취소</button></span></li>`
+      : `<li class="flex items-center justify-between"><span class="font-medium">${prettyDate(d)}</span>
+      <button type="button" data-drop="${d}" aria-label="${prettyDate(d)} 빼기" class="my-1 h-11 w-11 text-lg text-neutral-600">✕</button></li>`)).join('')
       || '<li class="py-6 text-center text-sm text-neutral-500">아직 적은 날이 없어요</li>';
   };
   const save = async (days) => {
@@ -700,13 +715,23 @@ function editVisits(id, done) {
     const days = visitsOf(findPlace(id));
     const error = !day ? '날짜를 골라 주세요.' : day > today() ? '오늘까지만 고를 수 있어요.' : days.includes(day) ? '이미 적은 날이에요.' : '';
     $('[role=alert]', dlg).textContent = error;
-    if (!error) save([...days, day]);
+    if (!error) { picked = false; asking = ''; save([...days, day]); }
   };
+  $('form', dlg).oninput = () => { picked = true; };
   dlg.oncancel = null;
   dlg.onclick = (e) => {
     const drop = e.target.closest('[data-drop]')?.dataset.drop;
-    if (drop) save(visitsOf(findPlace(id)).filter((d) => d !== drop));
-    if (e.target.closest('[data-close]')) dlg.close();
+    const sure = e.target.closest('[data-sure]')?.dataset.sure;
+    if (drop || e.target.closest('[data-keep]')) { asking = drop || ''; draw(); }
+    if (sure) { asking = ''; save(visitsOf(findPlace(id)).filter((d) => d !== sure)); }
+    if (!e.target.closest('[data-close]')) return;
+    const day = $('[name=day]', dlg).value;
+    if (picked && day && !visitsOf(findPlace(id)).includes(day)) { // 고르기만 하고 닫으면 적힌 줄 알기 쉽다
+      picked = false;
+      $('[role=alert]', dlg).textContent = `${prettyDate(day)}은 아직 안 적혔어요. 적으려면 '추가'를 누르세요.`;
+      return;
+    }
+    dlg.close();
   };
   dlg.onclose = () => { if (dlg.open) return; dlg.onclose = null; if (changed) done(); };
   dlg.showModal();
@@ -839,8 +864,9 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
       </div>
 
       <div id="visited-fields" class="flex flex-col gap-6">
-        <label class="flex flex-col gap-2"><span class="text-sm font-medium">${base && visitsOf(base).length > 1 ? '가장 최근에 간 날' : '방문일 (선택)'}</span>
-          <input name="date" type="date" max="${today()}" value="${esc(base?.status === 'visited' ? base.date : today())}" class="h-12 appearance-none ${inputCls}"></label>
+        <div class="flex flex-col gap-2"><label for="visit-date" class="text-sm font-medium">${base && visitsOf(base).length > 1 ? '가장 최근에 간 날' : '방문일 (선택)'}</label>
+          <span class="flex gap-2"><input id="visit-date" name="date" type="date" max="${today()}" value="${esc(base?.status === 'visited' ? base.date : '')}" class="h-12 min-w-0 flex-1 appearance-none ${inputCls}">
+          <button type="button" data-act="today" class="h-12 shrink-0 rounded-xl bg-neutral-100 px-4 font-medium">오늘</button></span></div>
         <div class="flex flex-col gap-2"><span class="text-sm font-medium">평점 (선택)</span><div id="rating" class="grid grid-cols-5 gap-1.5"></div></div>
         <label class="flex h-11 items-center gap-3"><input name="revisit" type="checkbox" ${base?.revisit ? 'checked' : ''} class="h-5 w-5 accent-neutral-900"><span>또 가고 싶어요</span></label>
       </div>
@@ -897,6 +923,7 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     if (season) { Object.assign(draft, toggleSeason(draft, season)); touch(); renderSeasonInput(); }
     if (act === 'search') searchPlace();
     if (act === 'here') useCurrentLocation(btn);
+    if (act === 'today') { form.date.value = today(); touch(); }
     if (act === 'cancel') goBack();
     if (region) { form.region.value = region; touch(); }
     if (star) { draft.rating = draft.rating === Number(star) ? 0 : Number(star); // 같은 평점을 다시 누르면 지움
@@ -1216,6 +1243,12 @@ async function saveForm(form) {
     if (!ok || draft !== d || d.busy) return;
   }
 
+  if (!visited && d.base && !isWish(d.base) && (visitsOf(d.base).length || d.base.rating || d.base.revisit)) {
+    const ok = await ask('가고 싶은 곳으로 바꿀까요?', `다녀온 날${visitsOf(d.base).length ? ` ${visitsOf(d.base).length}일` : ''}과 평점이 지워지고 되돌릴 수 없어요.`, [
+      { label: '그만두기', value: null, style: 'primary' }, { label: '지우고 바꾸기', value: true, style: 'danger' }]);
+    if (!ok || draft !== d || d.busy) return;
+  }
+
   d.busy = true;
   $('#btn-save').disabled = true;
   try {
@@ -1324,6 +1357,11 @@ function renderSettings() {
         <p id="kakao-msg" role="status" class="mt-2 text-sm text-neutral-600"></p>
       </section>
       <section>
+        <h2 class="text-lg font-bold">위치 확인</h2>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">내 기록의 위치를 카카오맵에서 같은 이름으로 찾은 자리와 견줘, 많이 어긋난 곳을 바로잡아요.</p>
+        <button type="button" data-act="check-pos" ${ownPlaces().length ? '' : 'disabled'} class="mt-3 h-12 w-full rounded-xl bg-neutral-100 font-medium disabled:opacity-40">어긋난 위치 찾기</button>
+      </section>
+      <section ${places.some((p) => p.rating === 3) ? '' : 'hidden'}>
         <h2 class="text-lg font-bold">평점 정리</h2>
         <p class="mt-1 text-sm leading-relaxed text-neutral-600">네이버 지도에서 옮겨 온 곳은 모두 '쏘쏘'로 들어와 있어요. '평점 없음'으로 바꿔 두면 직접 매긴 평점만 보여요.</p>
         <button type="button" data-act="unrate" ${places.some((p) => p.rating === 3) ? '' : 'disabled'} class="mt-3 h-12 w-full rounded-xl bg-neutral-100 font-medium disabled:opacity-40">'쏘쏘' ${places.filter((p) => p.rating === 3).length}곳을 평점 없음으로</button>
@@ -1347,6 +1385,8 @@ function renderSettings() {
     if (e.target.closest('[data-act="unrate"]')) { clearMiddleRatings(); return; }
     if (e.target.closest('[data-act="clear-spots"]')) { clearSpots(); return; }
     if (e.target.closest('[data-act="reset"]')) { resetAll(); return; }
+    const check = e.target.closest('[data-act="check-pos"]');
+    if (check) { checkPositions(check); return; }
     const btn = e.target.closest('[data-act="export"]');
     if (!btn) return;
     btn.disabled = true;
@@ -1367,21 +1407,90 @@ function renderSettings() {
   };
 }
 
+/* ---------- 위치 확인 ---------- */
+/** 카카오맵에서 같은 지역, 같은 이름으로 찾은 자리와 700m 넘게 다른 기록을 찾아 고르게 한다 */
+async function checkPositions(btn) {
+  const label = btn.textContent;
+  const list = ownPlaces().filter((p) => p.region);
+  const off = [];
+  let failed = 0;
+  let done = 0;
+  btn.disabled = true;
+  const bare = (name, region) => plain(name).replace(/[^\p{L}\p{N}]/gu, '').replaceAll(plain(region), '').replace(/(방문자센터|매표소|안내소)$/, '');
+  try { await loadKakao(); } catch { toast('카카오맵에 연결되지 않아 확인할 수 없어요'); btn.textContent = label; btn.disabled = false; return; }
+  for (let i = 0; i < list.length; i += 4) {
+    if (!btn.isConnected) return; // 다른 화면으로 나갔다
+    btn.textContent = `확인하는 중… ${done}/${list.length}`;
+    await Promise.all(list.slice(i, i + 4).map(async (p) => {
+      done++;
+      try {
+        const name = bare(p.name, p.region);
+        const r = name && (await searchKakao(`${p.region} ${p.name}`, null)).find((x) => x.region === p.region && bare(x.name, p.region) === name);
+        const gap = r ? metersBetween(p, r) : 0;
+        if (gap > 700 && gap < 50000) off.push({ p, r, gap, on: true });
+      } catch (err) { console.error(err); failed++; }
+    }));
+  }
+  if (!btn.isConnected) return;
+  btn.textContent = label;
+  btn.disabled = false;
+  if (failed === list.length) { toast('카카오맵에 연결되지 않아 확인할 수 없어요'); return; }
+  if (!off.length) { toast(failed ? `${failed}곳은 확인하지 못했고, 나머지는 어긋난 곳이 없어요` : '어긋난 곳이 없어요'); return; }
+  off.sort((a, b) => b.gap - a.gap);
+  const dlg = $('#dialog');
+  dlg.innerHTML = `
+    <h2 id="dialog-title" class="text-lg font-semibold">위치가 어긋난 ${off.length}곳</h2>
+    <p class="mt-1 text-sm leading-relaxed text-neutral-600">고른 곳을 카카오맵 자리로 옮겨요. 일부러 다른 곳에 찍었으면 눌러서 빼세요.</p>
+    <ul class="mt-2 max-h-[46vh] divide-y divide-neutral-100 overflow-y-auto"></ul>
+    <div class="mt-3 flex flex-col gap-2">
+      <button type="button" data-fix class="h-11 rounded-xl bg-neutral-900 font-medium text-white disabled:opacity-40"></button>
+      <button type="button" data-close class="h-11 rounded-xl bg-neutral-100 font-medium">취소</button>
+    </div>`;
+  const item = (x, i) => `<button type="button" data-n="${i}" aria-pressed="${x.on}" class="flex w-full items-center gap-3 py-2.5 text-left active:bg-neutral-50">
+    <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-sm font-bold ${x.on ? 'bg-neutral-900 text-white' : 'ring-1 ring-neutral-300'}">${x.on ? '✓' : ''}</span>
+    <span class="min-w-0 flex-1"><span class="block truncate font-medium">${esc(x.p.name)}</span><span class="block text-sm text-neutral-500">${kmText(x.gap)} 어긋남 · ${esc(x.r.sub)}</span></span></button>`;
+  const count = () => {
+    const n = off.filter((x) => x.on).length;
+    $('[data-fix]', dlg).textContent = `${n}곳 바로잡기`;
+    $('[data-fix]', dlg).disabled = !n;
+  };
+  $('ul', dlg).innerHTML = off.map((x, i) => `<li>${item(x, i)}</li>`).join('');
+  count();
+  dlg.oncancel = null;
+  dlg.onclick = async (e) => {
+    const row = e.target.closest('[data-n]');
+    if (row) { const x = off[row.dataset.n]; x.on = !x.on; row.parentElement.innerHTML = item(x, row.dataset.n); count(); return; }
+    if (e.target.closest('[data-close]')) { dlg.close(); return; }
+    if (!e.target.closest('[data-fix]')) return;
+    dlg.close();
+    const now = Date.now();
+    const moved = off.filter((x) => x.on && findPlace(x.p.id)).map(({ p, r }) => ({ ...findPlace(p.id), lat: r.lat, lng: r.lng, updatedAt: now }));
+    try {
+      await tx('readwrite', (store) => { moved.forEach((p) => store.put(p)); });
+      await reload();
+      await dropTwins();
+      if (currentHash === '#settings') renderSettings();
+      toast(`${moved.length}곳의 위치를 바로잡았어요`);
+    } catch (err) { saveError(err); }
+  };
+  dlg.showModal();
+}
+
 /* ---------- 기본 장소와 초기화 ---------- */
 /** 이미 기록한 곳과 같은 기본 장소인지 */
-function isTwin(mine, spot) {
+function isTwin(mine, spot, byName = false) { // byName: 이름까지 비슷할 때만
   const [a, b] = [plain(mine.name), plain(spot.name)];
   if (Math.abs(mine.lat - spot.lat) > 0.1) return false; // 11km 넘게 떨어진 곳은 더 재지 않는다
   const gap = metersBetween(mine, spot);
   if (a === b) return gap < 10000; // 산이나 섬은 찍은 자리가 멀 수 있다
   if (!['travel', 'festival', 'shop', 'fishing', 'etc'].includes(mine.category)) return false; // '경복궁 카페'를 경복궁으로 보지 않는다
-  if (spot.category !== 'festival' && gap < 300) return true; // 이름이 달라도 그 자리다. 축제는 장소에 가 봤어도 축제는 안 가 봤을 수 있다
+  if (!byName && spot.category !== 'festival' && gap < 150) return true; // 이름이 달라도 그 자리다. 축제는 장소에 가 봤어도 축제는 안 가 봤을 수 있다
   if (!(a.includes(b) || b.includes(a))) return false;
   return gap < (Math.min(a.length, b.length) / Math.max(a.length, b.length) >= 0.6 ? 3000 : 300);
 }
 /** 없는 기본 장소를 넣는다. 이미 기록한 곳은 건너뛴다 */
 async function addSpots(only = null) { // only: 이 id들만
-  const fresh = spotPlaces().filter((s) => (!only || only.has(s.id)) && !findPlace(s.id) && !places.some((p) => !p.preset && isTwin(p, s)));
+  const fresh = spotPlaces().filter((s) => (!only || only.has(s.id)) && !findPlace(s.id) && !places.some((p) => !p.preset && isTwin(p, s, true)));
   await tx('readwrite', (store) => { fresh.forEach((p) => store.put(p)); });
   await reload();
   return fresh.length;
@@ -1392,8 +1501,8 @@ async function removeSpots(list) {
   await tx('readwrite', (store) => { list.forEach((p) => store.delete(p.id)); });
   await reload();
 }
-/** 같은 곳을 직접 기록했으면 손대지 않은 기본 장소는 치운다 */
-const dropTwins = () => removeSpots(places.filter((s) => s.preset && !s.updatedAt && !inCourse(s.id) && places.some((p) => !p.preset && isTwin(p, s))));
+/** 같은 곳을 직접 기록했으면 손대지 않은 기본 장소는 치운다. 이름이 다르면 지우지 않고 숨기기만 한다 */
+const dropTwins = () => removeSpots(places.filter((s) => s.preset && !s.updatedAt && !inCourse(s.id) && places.some((p) => !p.preset && isTwin(p, s, true))));
 
 async function clearSpots() {
   const list = places.filter((p) => p.preset && !inCourse(p.id));
@@ -1552,7 +1661,7 @@ function cleanPlace(r) {
   const isDay = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
   const category = newCat(r.category);
   const place = {
-    id: /^[a-z0-9]{1,40}$/.test(r.id) ? r.id : uid(),
+    id: /^[a-z0-9_-]{1,40}$/i.test(r.id) ? r.id : uid(),
     name,
     category,
     status: wish ? 'wish' : 'visited',
@@ -1581,11 +1690,29 @@ function dataURLToBlob(url) {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new Blob([bytes], { type: head.slice(5, head.indexOf(';')) });
 }
+/** 번호가 다른 같은 장소 둘을 하나로. 지금 기록을 바탕으로 날짜는 더하고 빈 칸만 채운다 */
+function joinPlace(mine, other) {
+  const visited = !isWish(mine) || !isWish(other);
+  return {
+    ...mine,
+    status: visited ? 'visited' : 'wish',
+    ...withVisits([...visitsOf(mine), ...visitsOf(other)]),
+    rating: mine.rating || other.rating,
+    revisit: Boolean(mine.revisit || other.revisit),
+    fav: Boolean(mine.fav || other.fav),
+    ...(!seasonText(mine) && { months: other.months, themes: other.themes }),
+    when: mine.when || other.when,
+    summary: mine.summary || other.summary,
+    memo: mine.memo || other.memo,
+    updatedAt: Date.now(),
+  };
+}
 async function importBackup(file) {
   let incoming;
   let rawCourses;
   let hasSpots;
   let skipped = 0;
+  const ids = new Map(); // 백업 속 번호 → 실제로 쓸 번호
   try {
     const data = JSON.parse(await file.text());
     if (data.app !== BACKUP_APP || !Array.isArray(data.places)) throw new Error('format');
@@ -1600,6 +1727,7 @@ async function importBackup(file) {
         .map((u) => ({ id: uid(), blob: dataURLToBlob(u) }));
       place.photos = photos.map((p) => p.id);
       incoming.set(place.id, { place, photos });
+      ids.set(raw.id, place.id);
     }
   } catch (err) {
     console.error(err);
@@ -1626,12 +1754,29 @@ async function importBackup(file) {
       const used = new Set(rawCourses.flatMap((c) => (Array.isArray(c?.days) ? c.days.flat() : [])));
       for (const [id, { place }] of incoming) if (place.preset && !place.updatedAt && !used.has(id)) incoming.delete(id);
     }
+    const joined = [];
+    if (mode === 'merge') { // 번호가 달라도 이름과 지역이 같으면 같은 장소다
+      for (const [id, { place, photos }] of [...incoming]) {
+        if (place.preset || findPlace(id)) continue;
+        const same = places.find((p) => {
+          const gap = !p.preset && plain(p.name) === plain(place.name) ? metersBetween(p, place) : Infinity;
+          return gap < 2000 || (gap < 30000 && p.region && p.region === place.region);
+        });
+        if (!same || incoming.has(same.id)) continue;
+        incoming.delete(id);
+        for (const [raw, to] of ids) if (to === id) ids.set(raw, same.id);
+        if (same.createdAt !== place.createdAt) joined.push(joinPlace(same, place));
+        else if (same.updatedAt < place.updatedAt) incoming.set(same.id, { place: { ...place, id: same.id }, photos });
+      }
+    }
+    rawCourses = rawCourses.map((c) => (Array.isArray(c?.days) ? { ...c, days: c.days.map((d) => (Array.isArray(d) ? d.map((id) => ids.get(id) ?? id) : d)) } : c));
     const knows = (id) => incoming.has(id) || (mode === 'merge' && Boolean(findPlace(id)));
     const newCourses = rawCourses.map((r) => cleanCourse(r, knows)).filter(Boolean)
       .filter((c) => mode === 'replace' || !(findCourse(c.id)?.updatedAt >= c.updatedAt));
     await tx('readwrite', (store, photoStore, courseStore) => {
       if (mode === 'replace') { store.clear(); photoStore.clear(); courseStore.clear(); }
       newCourses.forEach((c) => courseStore.put(c));
+      joined.forEach((p) => { store.put(p); count++; });
       for (const { place, photos } of incoming.values()) {
         const mine = mode === 'merge' ? findPlace(place.id) : null;
         if (mine && mine.updatedAt >= place.updatedAt) continue;
@@ -1648,7 +1793,7 @@ async function importBackup(file) {
     setFilter(homeFilter()); // 불러온 기록이 바로 보이게
     fitAll();
     if (location.hash === '#settings') renderSettings();
-    toast(`${count}곳${newCourses.length ? `과 코스 ${newCourses.length}개` : ''}를 불러왔어요${skipped ? ` (잘못된 항목 ${skipped}개 제외)` : ''}`);
+    toast(!count && !newCourses.length ? '이미 모두 들어 있어요. 새로 더할 기록이 없어요.' : `${[count && `${count}곳`, newCourses.length && `코스 ${newCourses.length}개`].filter(Boolean).join(', ')} 불러왔어요${skipped ? ` (잘못된 항목 ${skipped}개 제외)` : ''}`);
   } catch (err) { saveError(err); }
 }
 
