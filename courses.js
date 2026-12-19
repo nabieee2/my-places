@@ -559,7 +559,7 @@ function pickStops(c, day, onChange) {
   const list = $('ul', dlg);
   const region = $('select', dlg);
   region.innerHTML = '';
-  renderRegions(region, places);
+  renderRegions(region, ownPlaces());
   if (pickRegion.course === c.id) region.value = pickRegion.value;
   if (region.selectedIndex < 0) region.value = ''; // 기억한 지역이 사라졌을 때
   let timer;
@@ -569,6 +569,7 @@ function pickStops(c, day, onChange) {
     $('[data-from]', dlg).textContent = from ? `${from.name}에서 가까운 순서` : '';
     const q = input.value.trim();
     const rows = places
+      .filter((p) => !p.preset || q || c.days[day].includes(p.id)) // 기본 장소는 이름으로 찾을 때만
       .filter((p) => !region.value || p.region === region.value)
       .filter((p) => !q || textMatches([p.name, p.region], q))
       .sort((a, b) => (from ? distance(from, a) - distance(from, b) : 0) || Boolean(a.preset) - Boolean(b.preset) || (c.status === 'plan' ? isWish(b) - isWish(a) : isWish(a) - isWish(b)) || (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
@@ -582,7 +583,7 @@ function pickStops(c, day, onChange) {
         <span class="min-w-0 flex-1"><span class="block truncate font-medium">${esc(p.name)}</span><span class="block truncate text-sm text-neutral-500">${meta}</span></span>
         ${count ? `<span class="shrink-0 text-sm font-medium">담음${count > 1 ? ` ${count}번` : ''}</span>` : ''}</button>
         ${c.days[day].includes(p.id) ? `<button type="button" data-unpick="${esc(p.id)}" aria-label="${esc(p.name)} 빼기" class="h-11 w-11 shrink-0 text-lg text-neutral-600">✕</button>` : ''}</li>`;
-    }).join('') || `<li class="py-10 text-center text-sm text-neutral-500">${places.length ? '맞는 장소가 없어요' : '아직 기록한 장소가 없어요'}</li>`;
+    }).join('') || `<li class="py-10 text-center text-sm text-neutral-500">${q || ownPlaces().length ? '맞는 장소가 없어요' : '아직 기록한 장소가 없어요.<br>이름을 검색하면 가볼 만한 곳도 담을 수 있어요'}</li>`;
     list.scrollTop = top;
     clearTimeout(timer);
     if (!from) return;

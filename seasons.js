@@ -173,9 +173,10 @@ let seasonScroll = 0;
 function renderSeason() {
   const key = seasonKey;
   const isSeason = Boolean(SEASONS[key]);
-  const always = key === 'always' ? [] : places.filter((p) => isAlways(p) && !p.preset).sort(myPos ? byNear : () => 0); // 기본 장소는 언제나를 눌렀을 때만
-  const good = places.filter((p) => inSeason(p, key))
-    .sort(myPos ? byNear : (a, b) => Boolean(b.fav) - Boolean(a.fav) || Boolean(a.preset) - Boolean(b.preset) || a.region.localeCompare(b.region, 'ko') || a.name.localeCompare(b.name, 'ko'));
+  const mine = ownPlaces(); // 다녀온 곳과 가고 싶은 곳만. 기본 장소는 권하지 않는다
+  const always = key === 'always' ? [] : mine.filter(isAlways).sort(myPos ? byNear : () => 0);
+  const good = mine.filter((p) => inSeason(p, key))
+    .sort(myPos ? byNear : (a, b) => Boolean(b.fav) - Boolean(a.fav) || a.region.localeCompare(b.region, 'ko') || a.name.localeCompare(b.name, 'ko'));
   const been = isSeason ? [] : places.filter((p) => !isWish(p) && visitsOf(p).some((d) => Number(d.slice(5, 7)) === Number(key)) && !inSeason(p, key))
     .sort(myPos ? byNear : (a, b) => b.date.localeCompare(a.date));
   const trips = courses.filter((c) => {
@@ -184,16 +185,16 @@ function renderSeason() {
   });
   const row = (p) => `<li><a href="#detail/${esc(p.id)}" class="block py-3 active:bg-neutral-50">
     <span class="flex items-center gap-3">${placeSummary(p)}</span>
-    ${myPos || (p.when && !p.preset) || seasonText(p) ? `<span class="mt-1.5 block break-words pl-[76px] text-sm text-neutral-700">${[myPos && `여기서 ${nearText(p)}`, p.when && !p.preset && `<b class="font-semibold">${esc(p.when)}</b>`, esc(seasonText(p))].filter(Boolean).join(' · ')}</span>` : ''}</a></li>`;
+    ${myPos || p.when || seasonText(p) ? `<span class="mt-1.5 block break-words pl-[76px] text-sm text-neutral-700">${[myPos && `여기서 ${nearText(p)}`, p.when && `<b class="font-semibold">${esc(p.when)}</b>`, esc(seasonText(p))].filter(Boolean).join(' · ')}</span>` : ''}</a></li>`;
   const el = $('#view-season');
   el.innerHTML = `
     <div class="flex flex-col gap-6 px-4 pb-10 pt-5">
       <h1 class="text-xl font-bold">언제 어디로 갈까</h1>
       <div class="flex flex-col gap-2">
         <div class="grid grid-cols-5 gap-1.5">${Object.entries(SEASONS).map(([k, t]) => `
-          <button type="button" data-key="${k}" aria-pressed="${k === key}" class="flex h-14 flex-col items-center justify-center rounded-xl text-sm font-semibold ${k === key ? 'text-white' : 'bg-neutral-100'}" style="${k === key ? 'background' : 'color'}:${t.color}">${t.label}<span class="text-xs font-normal">${places.filter((p) => inSeason(p, k)).length}곳</span></button>`).join('')}</div>
+          <button type="button" data-key="${k}" aria-pressed="${k === key}" class="flex h-14 flex-col items-center justify-center rounded-xl text-sm font-semibold ${k === key ? 'text-white' : 'bg-neutral-100'}" style="${k === key ? 'background' : 'color'}:${t.color}">${t.label}<span class="text-xs font-normal">${mine.filter((p) => inSeason(p, k)).length}곳</span></button>`).join('')}</div>
         <div class="grid grid-cols-6 gap-1.5">${MONTHS.map((m) => `
-          <button type="button" data-key="${m}" aria-pressed="${String(m) === key}" class="flex h-12 flex-col items-center justify-center rounded-xl text-sm font-medium ${String(m) === key ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-700'}">${m}월<span class="text-xs font-normal opacity-70">${places.filter((p) => inSeason(p, m)).length || '-'}</span></button>`).join('')}</div>
+          <button type="button" data-key="${m}" aria-pressed="${String(m) === key}" class="flex h-12 flex-col items-center justify-center rounded-xl text-sm font-medium ${String(m) === key ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-700'}">${m}월<span class="text-xs font-normal opacity-70">${mine.filter((p) => inSeason(p, m)).length || '-'}</span></button>`).join('')}</div>
       </div>
       <section>
         <h2 class="text-lg font-bold">${seasonTitle(key)} <span class="text-neutral-500">${good.length}</span></h2>
@@ -204,7 +205,7 @@ function renderSeason() {
         ${!good.length ? '' : myPos ? '<p class="mt-3 text-sm text-neutral-500">내 위치에서 가까운 순서</p>'
           : '<button type="button" data-act="near" class="mt-2 h-11 w-full rounded-xl bg-neutral-100 font-medium disabled:opacity-40">내 위치에서 가까운 순서로</button>'}
         ${good.length ? `<ul class="mt-2 divide-y divide-neutral-100">${good.map(row).join('')}</ul>`
-          : `<p class="py-6 text-center text-sm leading-relaxed text-neutral-500">장소 고르기를 눌러<br>${seasonTitle(key)}을 골라 두세요</p>`}
+          : `<p class="py-6 text-center text-sm leading-relaxed text-neutral-500">장소 고르기를 눌러 내 기록에서<br>${seasonTitle(key)}을 골라 두세요</p>`}
       </section>
       ${trips.length ? `<section><h2 class="text-lg font-bold">${SEASONS[key]?.label || `${key}월`} 코스</h2>
         <ul class="divide-y divide-neutral-100">${trips.map((c) => `<li><a href="#course/${esc(c.id)}" class="block py-3 active:bg-neutral-50">
@@ -239,7 +240,7 @@ function chooseSeason(key) {
     <ul class="mt-2 h-[46vh] divide-y divide-neutral-100 overflow-y-auto"></ul>
     <button type="button" data-close class="mt-3 h-11 w-full rounded-xl bg-neutral-900 font-medium text-white">완료</button>`;
   const [region, input, list] = [$('select', dlg), $('input', dlg), $('ul', dlg)];
-  renderRegions(region, places);
+  renderRegions(region, ownPlaces());
   const item = (p) => {
     const on = inSeason(p, key);
     return `<button type="button" data-id="${esc(p.id)}" aria-pressed="${on}" class="flex w-full items-center gap-3 py-2.5 text-left active:bg-neutral-50">
@@ -248,9 +249,9 @@ function chooseSeason(key) {
   };
   const draw = () => {
     const q = input.value.trim();
-    const rows = places.filter((p) => !region.value || p.region === region.value).filter((p) => !q || matchesQuery(p, q))
-      .sort((a, b) => Boolean(b.fav) - Boolean(a.fav) || Boolean(a.preset) - Boolean(b.preset) || a.region.localeCompare(b.region, 'ko') || a.name.localeCompare(b.name, 'ko'));
-    list.innerHTML = rows.map((p) => `<li>${item(p)}</li>`).join('') || `<li class="py-10 text-center text-sm text-neutral-500">${places.length ? '맞는 장소가 없어요' : '아직 기록한 장소가 없어요'}</li>`;
+    const rows = ownPlaces().filter((p) => !region.value || p.region === region.value).filter((p) => !q || matchesQuery(p, q))
+      .sort((a, b) => Boolean(b.fav) - Boolean(a.fav) || a.region.localeCompare(b.region, 'ko') || a.name.localeCompare(b.name, 'ko'));
+    list.innerHTML = rows.map((p) => `<li>${item(p)}</li>`).join('') || `<li class="py-10 text-center text-sm text-neutral-500">${ownPlaces().length ? '맞는 장소가 없어요' : '아직 기록한 장소가 없어요'}</li>`;
     list.scrollTop = 0;
   };
   draw();

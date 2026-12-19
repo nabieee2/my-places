@@ -5,13 +5,15 @@ const CATS = {
   travel: { label: '여행지', color: '#2563eb' },
   festival: { label: '축제장', color: '#db2777' },
   stay: { label: '숙소', color: '#7c3aed' },
-  food: { label: '식당', color: '#f97316' },
-  cafe: { label: '카페', color: '#16a34a' },
-  shop: { label: '쇼핑', color: '#0891b2' },
-  play: { label: '체험', color: '#dc2626' },
+  food: { label: '식당·카페', color: '#f97316' },
+  shop: { label: '쇼핑·체험', color: '#0891b2' },
+  fishing: { label: '낚시', color: '#16a34a' },
   etc: { label: '기타', color: '#525252' },
 };
-const FILTERS = { today: '오늘', all: '전체', mine: '내 기록', spot: '가볼 만한 곳', fav: '주요 장소', ...Object.fromEntries(Object.entries(CATS).map(([k, c]) => [k, c.label])), wish: '가고 싶은 곳', again: '또 갈 곳' };
+/** 합치기 전의 카테고리로 저장된 기록과 백업을 읽을 때 쓴다 */
+const OLD_CATS = { cafe: 'food', play: 'shop' };
+const newCat = (c) => (Object.hasOwn(OLD_CATS, c) ? OLD_CATS[c] : c);
+const FILTERS = { today: '오늘', mine: '내 기록', spot: '가볼 만한 곳', fav: '주요 장소', ...Object.fromEntries(Object.entries(CATS).map(([k, c]) => [k, c.label])), wish: '가고 싶은 곳', again: '또 갈 곳' };
 // 저장값은 예전 별점과 같은 1~5라서 이전 기록과 백업이 그대로 이어진다
 const RATINGS = { 5: '강력추천', 4: '추천', 3: '쏘쏘', 2: '그저그래', 1: '비추천' };
 // 카카오 JavaScript 키. 등록한 주소에서만 작동하는 공개용 키이며, 설정 화면에 넣은 키가 있으면 그것을 쓴다
@@ -134,7 +136,10 @@ function saveError(err) {
 
 /* ---------- 상태 ---------- */
 let places = [];
-let filter = 'all';
+let filter = 'mine';
+/** 내가 다녀왔거나 가고 싶다고 담은 곳. 기본 장소는 '가볼 만한 곳'에서만 보인다 */
+const ownPlaces = () => places.filter((p) => !p.preset);
+const homeFilter = () => (!places.length || ownPlaces().length ? 'mine' : 'spot');
 let selectedId = null;
 const findPlace = (id) => places.find((p) => p.id === id);
 /** 네이버에서 옮긴 뒤 한 번도 고치지 않은 '여행지'는 이름을 보고 새 카테고리로 나눈다 */
@@ -146,19 +151,19 @@ function sortImported(p) {
   return 'travel';
 }
 function matches(p) {
-  if (filter === 'all') return true;
-  if (filter === 'today') return inSeason(p, thisMonth());
-  if (filter === 'fav') return Boolean(p.fav);
-  if (filter === 'mine') return !p.preset;
   if (filter === 'spot') return Boolean(p.preset);
-  if (filter === 'wish') return isWish(p) && !p.preset;
+  if (filter === 'fav') return Boolean(p.fav); // 별은 직접 누른 것이라 기본 장소도 보여 준다
+  if (p.preset) return false;
+  if (filter === 'mine') return true;
+  if (filter === 'today') return inSeason(p, thisMonth());
+  if (filter === 'wish') return isWish(p);
   if (filter === 'again') return !isWish(p) && p.revisit;
   if (filter.startsWith('when-')) return inSeason(p, filter.slice(5)); // 계절 화면에서 넘어온 것
   return p.category === filter;
 }
 
 async function reload() {
-  places = await tx('readonly', (store) => store.getAll());
+  places = (await tx('readonly', (store) => store.getAll())).map((p) => ({ ...p, category: newCat(p.category) }));
   courses = await tx('readonly', (_, __, store) => store.getAll());
   renderMarkers();
 }
@@ -296,7 +301,7 @@ const byNear = (a, b) => metersBetween(myPos, a) - metersBetween(myPos, b);
 const nearText = (p) => `직선 ${kmText(metersBetween(myPos, p))}`;
 function todayPlaces() {
   return places.filter(matches).sort((a, b) => (myPos ? byNear(a, b)
-    : Boolean(b.fav) - Boolean(a.fav) || Boolean(a.preset) - Boolean(b.preset) || a.region.localeCompare(b.region, 'ko')));
+    : Boolean(b.fav) - Boolean(a.fav) || a.region.localeCompare(b.region, 'ko')));
 }
 function todayCards() {
   const list = todayPlaces();
@@ -352,14 +357,18 @@ function renderCard() {
         <button type="button" data-found="visited" class="h-11 rounded-xl bg-neutral-900 font-medium text-white">다녀왔어요</button>
         <button type="button" data-found="wish" class="h-11 rounded-xl bg-neutral-100 font-medium">가고 싶어요</button>
       </div></div>`;
-  } else if (!places.length) {
-    box.innerHTML = `<div class="rounded-2xl bg-white p-5 text-center shadow-lg">
-      <p class="font-medium">아직 기록한 곳이 없어요</p>
-      <a href="#add" class="mt-3 flex h-11 items-center justify-center rounded-xl bg-neutral-900 font-medium text-white">첫 장소 기록하기</a></div>`;
   } else if (!places.some(matches)) {
-    box.innerHTML = `<div class="rounded-2xl bg-white p-4 text-center shadow-lg">
-      <p class="font-medium">${filter === 'fav' ? '별을 누른 주요 장소가 없어요' : filter === 'today' ? `${thisMonth()}월에 가기 좋다고 골라 둔 곳이 없어요` : '여기에 맞는 곳이 없어요'}</p>
-      <button type="button" data-filter="all" class="mt-3 h-11 w-full rounded-xl bg-neutral-900 font-medium text-white">전체 보기</button></div>`;
+    const none = !ownPlaces().length && filter !== 'spot';
+    const title = none ? '아직 기록한 곳이 없어요' : {
+      fav: '별을 누른 주요 장소가 없어요', spot: '가볼 만한 곳을 모두 지웠어요', today: `${thisMonth()}월에 갈 곳을 아직 안 골랐어요`,
+    }[filter] || '여기에 맞는 곳이 없어요';
+    const first = 'flex h-11 w-full items-center justify-center rounded-xl bg-neutral-900 font-medium text-white';
+    const second = 'h-11 w-full rounded-xl bg-neutral-100 font-medium';
+    box.innerHTML = `<div class="flex flex-col gap-2 rounded-2xl bg-white p-4 text-center shadow-lg">
+      <p class="mb-1 font-medium">${title}</p>
+      ${none ? `<a href="#add" class="${first}">첫 장소 기록하기</a>${places.length ? `<button type="button" data-filter="spot" class="${second}">가볼 만한 곳 보기</button>` : ''}`
+        : filter === 'today' ? `<button type="button" data-choose class="${first}">내 장소에서 고르기</button><button type="button" data-filter="mine" class="${second}">내 기록 보기</button>`
+        : `<button type="button" data-filter="mine" class="${first}">내 기록 보기</button>`}</div>`;
   } else if (filter === 'today') {
     box.innerHTML = todayCards();
     $('[data-today]', box).scrollLeft = todayScroll;
@@ -446,6 +455,7 @@ function initMapSearch() {
   $('#card').onclick = (e) => {
     const spot = findPlace(e.target.closest('[data-spot]')?.dataset.spot);
     if (spot) { showOnMap(spot); return; }
+    if (e.target.closest('[data-choose]')) { chooseSeason(thisMonth()); return; }
     const status = e.target.closest('[data-found]')?.dataset.found;
     if (!status || !found) return;
     toRecord = { r: found.r, status };
@@ -490,7 +500,7 @@ function locate() {
 /* ---------- 필터 칩 / 탭 ---------- */
 function renderChips() {
   const season = filter.startsWith('when-') ? `
-    <button type="button" data-filter="all" class="flex h-10 shrink-0 items-center rounded-full bg-neutral-900 px-4 text-sm font-medium text-white shadow-sm ring-1 ring-neutral-900">${seasonAt(filter.slice(5))} 좋은 곳 ✕</button>` : '';
+    <button type="button" data-filter="mine" class="flex h-10 shrink-0 items-center rounded-full bg-neutral-900 px-4 text-sm font-medium text-white shadow-sm ring-1 ring-neutral-900">${seasonAt(filter.slice(5))} 좋은 곳 ✕</button>` : '';
   const html = season + Object.entries(FILTERS).map(([key, label]) => `
     <button type="button" data-filter="${key}" aria-pressed="${filter === key}"
       class="flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-sm font-medium shadow-sm ring-1 ${filter === key ? 'bg-neutral-900 text-white ring-neutral-900' : 'bg-white text-neutral-700 ring-neutral-200'}">
@@ -547,7 +557,8 @@ function renderList() {
     .sort(sorter);
   $('#list').innerHTML = rows.length
     ? `<p class="px-4 pt-3 text-sm text-neutral-500">${rows.length}곳</p><ul class="divide-y divide-neutral-100">${rows.map((p) => `<li class="flex items-center"><a href="#detail/${esc(p.id)}" class="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 active:bg-neutral-50">${placeSummary(p, near ? nearText(p) : '')}</a>${favButton(p, 'mr-1')}</li>`).join('')}</ul>`
-    : `<p class="px-4 py-16 text-center text-neutral-500">${places.length ? (filter === 'fav' && !places.some((p) => p.fav) ? '전체 목록에서 별을 누르면<br>주요 장소로 여기에 모여요' : '조건에 맞는 기록이 없어요') : '아직 기록한 곳이 없어요'}</p>`;
+    : `<p class="px-4 py-16 text-center text-neutral-500">${places.length ? (filter === 'fav' && !places.some((p) => p.fav) ? '목록에서 별을 누르면<br>주요 장소로 여기에 모여요'
+      : filter === 'today' && !places.some(matches) ? '계절 화면의 장소 고르기에서<br>이번 달에 갈 곳을 골라 두세요' : filter === 'mine' && !ownPlaces().length ? '아직 기록한 곳이 없어요' : '조건에 맞는 기록이 없어요') : '아직 기록한 곳이 없어요'}</p>`;
 }
 
 /* ---------- 상세 ---------- */
@@ -647,7 +658,7 @@ async function renderDetail(id, isCurrent) {
 }
 /** replace: 지금 화면(저장을 마친 입력 화면)을 뒤로 가기에 남기지 않는다 */
 function showOnMap(p, replace = false) {
-  if (!matches(p)) setFilter('all');
+  if (!matches(p)) setFilter(p.preset ? 'spot' : 'mine');
   select(p.id);
   map.view(p.lat, p.lng, Math.max(map.zoom(), 15));
   if (replace) replaceHash('#map'); else location.hash = '#map';
@@ -781,12 +792,13 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     busy: false,
     ...saved?.state,
   };
+  draft.category = newCat(draft.category);
   if (saved) { // 첫 판에서 쓰다 만 글일 수 있다
     const { months, themes, when } = cleanSeason({ ...saved.state, when: saved.fields.when });
     Object.assign(draft, { months, themes });
     saved.fields.when = when;
   }
-  const regions = [...new Set([...places].sort((a, b) => b.updatedAt - a.updatedAt).map((p) => p.region).filter(Boolean))].slice(0, 8);
+  const regions = [...new Set(ownPlaces().sort((a, b) => b.updatedAt - a.updatedAt).map((p) => p.region).filter(Boolean))].slice(0, 8);
 
   const el = $('#view-form');
   el.scrollTop = 0;
@@ -989,7 +1001,7 @@ async function searchOsm(q, isCurrent) {
 
 /* 카카오 장소 검색: 키가 있을 때만 쓰고, 안 되면 OpenStreetMap으로 찾는다 */
 const kakaoKey = () => prefs.get('kakaoKey', '') || KAKAO_KEY;
-const KAKAO_CATS = { FD6: 'food', CE7: 'cafe', AD5: 'stay', AT4: 'travel', CT1: 'travel', MT1: 'shop', CS2: 'shop' };
+const KAKAO_CATS = { FD6: 'food', CE7: 'food', AD5: 'stay', AT4: 'travel', CT1: 'travel', MT1: 'shop', CS2: 'shop' };
 let kakaoReady = null;
 function loadKakao(key = kakaoKey()) {
   kakaoReady ??= new Promise((resolve, reject) => {
@@ -1035,7 +1047,7 @@ async function searchKakao(q, near) {
   const places = near ? [...unique.filter(same), ...unique.filter((r) => !same(r))] : unique;
   const rows = places.map((r) => ({
     name: r.place_name, sub: r.road_address_name || r.address_name, lat: Number(r.y), lng: Number(r.x), approx: false,
-    region: kakaoRegion(r.address_name || r.road_address_name), fill: r.place_name, category: KAKAO_CATS[r.category_group_code],
+    region: kakaoRegion(r.address_name || r.road_address_name), fill: r.place_name, category: /낚시/.test(r.category_name) ? 'fishing' : KAKAO_CATS[r.category_group_code],
   }));
   // 번지로 끝나는 검색은 그 주소 자체를 맨 위에 보여 준다
   if (!rows.length || /\d(번지)?$/.test(q)) {
@@ -1317,7 +1329,7 @@ function renderSettings() {
       </section>
       <section>
         <h2 class="text-lg font-bold">기본 장소</h2>
-        <p class="mt-1 text-sm leading-relaxed text-neutral-600">전국 유명 축제와 관광지 ${places.filter((p) => p.preset).length}곳이 흰 핀으로 들어 있어요. 장소를 열어 하나씩 지울 수도 있어요. 축제 날짜는 해마다 달라서 가기 전에 확인하세요.</p>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">전국 유명 축제와 관광지 ${places.filter((p) => p.preset).length}곳이 지도와 목록의 '가볼 만한 곳'에 따로 모여 있어요. '가고 싶은 곳에 담기'를 누르면 내 기록으로 옮겨져요. 장소를 열어 하나씩 지울 수도 있어요. 축제 날짜는 해마다 달라서 가기 전에 확인하세요.</p>
         <button type="button" data-act="clear-spots" ${places.some((p) => p.preset) ? '' : 'disabled'} class="mt-3 h-12 w-full rounded-xl bg-neutral-100 font-medium disabled:opacity-40">기본 장소만 모두 지우기</button>
       </section>
       <section>
@@ -1356,7 +1368,7 @@ function isTwin(mine, spot) {
   const [a, b] = [plain(mine.name), plain(spot.name)];
   const gap = metersBetween(mine, spot);
   if (a === b) return gap < 3000;
-  if (!['travel', 'festival', 'play', 'etc'].includes(mine.category) || !(a.includes(b) || b.includes(a))) return false; // '경복궁 카페'를 경복궁으로 보지 않는다
+  if (!['travel', 'festival', 'shop', 'fishing', 'etc'].includes(mine.category) || !(a.includes(b) || b.includes(a))) return false; // '경복궁 카페'를 경복궁으로 보지 않는다
   return gap < (Math.min(a.length, b.length) / Math.max(a.length, b.length) >= 0.6 ? 2000 : 300);
 }
 /** 없는 기본 장소를 넣는다. 이미 기록한 곳은 건너뛴다 */
@@ -1385,6 +1397,7 @@ async function clearSpots() {
   if (!ok) return;
   try {
     await removeSpots(list);
+    if (filter === 'spot') setFilter(homeFilter());
     if (currentHash === '#settings') renderSettings();
     toast('기본 장소를 지웠어요');
   } catch (err) { saveError(err); }
@@ -1442,7 +1455,7 @@ async function resetAll() {
     listScroll = seasonScroll = 0;
     $('#q').value = $('#region').value = '';
     await reload();
-    setFilter('all');
+    setFilter(homeFilter());
     fitAll();
     if (currentHash === '#settings') renderSettings();
     toast(`초기화했어요. 기본 장소 ${fresh.length}곳을 깔았어요.`);
@@ -1525,14 +1538,15 @@ function cleanPlace(r) {
   const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
   const name = str(r.name, 60).trim();
   const okPos = Number.isFinite(r.lat) && Number.isFinite(r.lng) && Math.abs(r.lat) <= 90 && Math.abs(r.lng) <= 180;
-  if (!name || !okPos || !Object.hasOwn(CATS, r.category)) return null;
+  if (!name || !okPos || !Object.hasOwn(CATS, newCat(r.category))) return null;
   const wish = r.status === 'wish';
   const time = (v) => (Number.isFinite(v) ? v : Date.now());
   const isDay = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const category = newCat(r.category);
   const place = {
     id: /^[a-z0-9]{1,40}$/.test(r.id) ? r.id : uid(),
     name,
-    category: r.category,
+    category,
     status: wish ? 'wish' : 'visited',
     region: tidyRegion(str(r.region, 20)),
     preset: wish && r.preset === true,
@@ -1623,6 +1637,7 @@ async function importBackup(file) {
     await reload();
     if (mode === 'replace' && !hasSpots) await addSpots(spotIds);
     await dropTwins();
+    setFilter(homeFilter()); // 불러온 기록이 바로 보이게
     fitAll();
     if (location.hash === '#settings') renderSettings();
     toast(`${count}곳${newCourses.length ? `과 코스 ${newCourses.length}개` : ''}를 불러왔어요${skipped ? ` (잘못된 항목 ${skipped}개 제외)` : ''}`);
@@ -1709,7 +1724,7 @@ async function onHashChange() {
 }
 
 /* ---------- 시작 ---------- */
-const KEPT_FILTERS = ['today', 'mine', 'spot', 'fav'];
+const KEPT_FILTERS = ['today', 'spot', 'fav'];
 async function start() {
   $('#btn-locate').innerHTML = icon('locate');
   renderChips();
@@ -1766,16 +1781,14 @@ async function start() {
     if (!prefs.get('spots', '')) { // 처음 한 번만. 지운 기본 장소는 초기화할 때까지 다시 넣지 않는다
       const added = await addSpots();
       prefs.set('spots', '1');
-      toast(`전국 유명 축제와 관광지 ${added}곳을 넣었어요`);
+      toast(`전국 유명 축제와 관광지 ${added}곳을 '가볼 만한 곳'에 넣었어요`);
     }
     const kept = prefs.get('filter', '');
-    if (KEPT_FILTERS.includes(kept)) {
-      filter = kept;
-      if (!places.some(matches)) filter = 'all';
-      renderChips();
-      renderMarkers();
-      if (filter === 'today') findMe();
-    }
+    filter = KEPT_FILTERS.includes(kept) ? kept : homeFilter();
+    if (!places.some(matches)) filter = homeFilter();
+    renderChips();
+    renderMarkers();
+    if (filter === 'today') findMe();
     fitAll();
   } catch (err) {
     console.error(err);
