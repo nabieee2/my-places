@@ -43,7 +43,7 @@ const ICON_PATHS = {
 };
 const icon = (name, cls = 'h-6 w-6') =>
   `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
-const stars = (n) =>
+const stars = (n) => !n ? '<span class="whitespace-nowrap text-sm text-neutral-500">평점 없음</span>' :
   `<span class="whitespace-nowrap text-amber-500" role="img" aria-label="평점 ${n}점">${'★'.repeat(n)}<span class="text-neutral-200">${'★'.repeat(5 - n)}</span></span>`;
 
 let toastTimer;
@@ -303,7 +303,7 @@ async function renderDetail(id, isCurrent) {
       <h1 class="mt-1 break-words text-2xl font-bold">${esc(p.name)}</h1>
       ${isWish(p)
         ? '<p class="mt-2 text-neutral-600">아직 안 가본, 가고 싶은 곳</p>'
-        : `<p class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"><span class="text-xl">${stars(p.rating)}</span><span class="text-sm text-neutral-500">${prettyDate(p.date)} 방문</span></p>
+        : `<p class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"><span class="text-xl">${stars(p.rating)}</span>${p.date ? `<span class="text-sm text-neutral-500">${prettyDate(p.date)} 방문</span>` : ''}</p>
            ${p.revisit ? '<p class="mt-2 text-sm font-medium text-neutral-700">또 가고 싶어요</p>' : ''}`}
       ${p.summary ? `<p class="mt-5 break-words text-lg leading-relaxed">${esc(p.summary)}</p>` : ''}
       ${p.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(p.memo)}</p>` : ''}
@@ -411,9 +411,9 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
       </div>
 
       <div id="visited-fields" class="flex flex-col gap-6">
-        <label class="flex flex-col gap-2"><span class="text-sm font-medium">방문일</span>
-          <input name="date" type="date" max="${today()}" value="${esc(base?.date || today())}" class="h-12 appearance-none ${inputCls}"></label>
-        <div class="flex flex-col gap-1"><span class="text-sm font-medium">평점</span><div id="rating" class="-ml-2 flex"></div></div>
+        <label class="flex flex-col gap-2"><span class="text-sm font-medium">방문일 (선택)</span>
+          <input name="date" type="date" max="${today()}" value="${esc(base?.status === 'visited' ? base.date : today())}" class="h-12 appearance-none ${inputCls}"></label>
+        <div class="flex flex-col gap-1"><span class="text-sm font-medium">평점 (선택)</span><div id="rating" class="-ml-2 flex"></div></div>
         <label class="flex h-11 items-center gap-3"><input name="revisit" type="checkbox" ${base?.revisit ? 'checked' : ''} class="h-5 w-5 accent-neutral-900"><span>또 가고 싶어요</span></label>
       </div>
 
@@ -457,7 +457,8 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     if (act === 'here') useCurrentLocation(btn);
     if (act === 'cancel') goBack();
     if (region) { form.region.value = region; draft.dirty = true; }
-    if (star) { draft.rating = Number(star); draft.dirty = true; renderRating(); }
+    if (star) { draft.rating = draft.rating === Number(star) ? 0 : Number(star); // 같은 별을 다시 누르면 지움
+      draft.dirty = true; renderRating(); }
     if (remove) { draft.photos = draft.photos.filter((p) => p.id !== remove); draft.dirty = true; renderDraftPhotos(); }
     if (result) pickResult(searchResults[result], form);
   };
@@ -651,9 +652,7 @@ async function saveForm(form) {
   const error =
     d.lat === null ? '지도에서 위치를 찍어 주세요.'
     : !name ? '장소명을 입력해 주세요.'
-    : visited && !form.date.value ? '방문일을 골라 주세요.'
-    : visited && form.date.value > today() ? '방문일은 오늘까지만 고를 수 있어요.'
-    : visited && !d.rating ? '평점을 골라 주세요.' : '';
+    : visited && form.date.value > today() ? '방문일은 오늘까지만 고를 수 있어요.' : '';
   $('#form-error').textContent = error;
   if (error) return;
 
@@ -805,7 +804,7 @@ function cleanPlace(r) {
     status: wish ? 'wish' : 'visited',
     region: str(r.region, 20),
     date: !wish && /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : '',
-    rating: wish ? 0 : Math.min(5, Math.max(1, Math.round(r.rating) || 1)),
+    rating: wish ? 0 : Math.min(5, Math.max(0, Math.round(r.rating) || 0)),
     revisit: !wish && r.revisit === true,
     summary: str(r.summary, 100),
     memo: str(r.memo, 5000),
