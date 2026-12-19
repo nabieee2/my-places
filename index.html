@@ -43,6 +43,9 @@
     .safe-top { padding-top: env(safe-area-inset-top); }
     .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
     dialog::backdrop { background: rgb(0 0 0 / .4); }
+    .photo-view { width: 100vw; max-width: none; height: 100vh; height: 100dvh; max-height: none; background: #000; }
+    .photo-view > button { top: calc(env(safe-area-inset-top) + .75rem); }
+    .photo-view > p { bottom: calc(env(safe-area-inset-bottom) + 1rem); }
     @media (prefers-reduced-motion: reduce) { .pin svg { transition: none; } }
   </style>
 </head>
@@ -108,8 +111,8 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
   <!-- 파일을 고쳐 올릴 때마다 v를 올린다 (sw.js의 V와 같게). 예전 파일과 섞이지 않게 한다 -->
-  <script src="maps.js?v=11"></script>
-  <script src="courses.js?v=11"></script>
-  <script src="app.js?v=11"></script>
+  <script src="maps.js?v=12"></script>
+  <script src="courses.js?v=12"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

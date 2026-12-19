@@ -247,7 +247,7 @@ function drawCourse(c) {
 const kakaoSpot = (p) => `${encodeURIComponent(p.name.replace(/[,/]/g, ' '))},${p.lat},${p.lng}`;
 function renderCourse(id) {
   const c = findCourse(id);
-  if (!c) { location.replace('#courses'); return; }
+  if (!c) { replaceHash('#courses'); return; }
   let n = 0;
   let prev = null;
   const dayHtml = (ids, i) => {
@@ -327,12 +327,12 @@ async function visitStops(c) {
 /* ---------- 코스 편집 ---------- */
 function renderCourseEdit(id) {
   const c = findCourse(id);
-  if (!c) { location.replace('#courses'); return; }
+  if (!c) { replaceHash('#courses'); return; }
   const el = $('#view-course');
   el.innerHTML = `
     <header class="sticky top-0 z-10 flex h-14 items-center justify-between bg-white pl-4 pr-2">
       <h1 class="text-xl font-bold">코스 편집</h1>
-      <a href="#course/${esc(c.id)}" class="flex h-11 items-center px-3 font-semibold">완료</a>
+      <button type="button" data-act="finish" class="flex h-11 items-center px-3 font-semibold">완료</button>
     </header>
     <div class="flex flex-col gap-6 px-4 pb-10">
       <div id="course-map" class="overflow-hidden rounded-2xl"></div>
@@ -366,6 +366,7 @@ function renderCourseEdit(id) {
     const { act } = btn.dataset;
     const day = Number(btn.dataset.day);
     const i = Number(btn.dataset.i);
+    if (act === 'finish') { leaveTo(`#course/${c.id}`); return; }
     if (act === 'pick') { pickStops(c, day, refresh); return; }
     if (act === 'delete') {
       const ok = await ask('이 코스를 삭제할까요?', '코스만 지워지고, 담긴 장소 기록은 그대로 남아요.', [
@@ -375,7 +376,7 @@ function renderCourseEdit(id) {
         await tx('readwrite', (_, __, store) => store.delete(c.id));
         courses = courses.filter((x) => x !== c);
         toast('코스를 삭제했어요');
-        location.replace('#courses');
+        replaceHash('#courses');
       } catch (err) { saveError(err); }
       return;
     }
@@ -466,7 +467,7 @@ function moveStop(c, day, i, dir) {
 function renderCourseDays(c) {
   let n = 0;
   const iconBtn = (act, day, i, label, text, disabled) =>
-    `<button type="button" data-act="${act}" data-day="${day}" data-i="${i}" aria-label="${esc(label)}" ${disabled ? 'disabled' : ''} class="h-11 w-10 shrink-0 text-lg text-neutral-600 disabled:opacity-20">${text}</button>`;
+    `<button type="button" data-act="${act}" data-day="${day}" data-i="${i}" aria-label="${esc(label)}" ${disabled ? 'disabled' : ''} class="h-11 w-[40px] shrink-0 text-lg text-neutral-600 disabled:opacity-20">${text}</button>`;
   $('#course-days').innerHTML = c.days.map((ids, day) => `
     <section>
       <div class="flex h-11 items-center justify-between">
@@ -479,7 +480,7 @@ function renderCourseDays(c) {
         n += 1;
         return `<li class="flex items-center gap-2 py-1">
           <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white" style="background:${CATS[p.category].color}">${n}</span>
-          <span class="min-w-0 flex-1"><span class="block truncate">${esc(p.name)}</span>${n > 1 ? `<span data-leg="${n - 1}" class="block text-xs text-neutral-500"></span>` : ''}</span>
+          <span class="min-w-0 flex-1"><span class="block break-words">${esc(p.name)}</span>${n > 1 ? `<span data-leg="${n - 1}" class="block text-xs text-neutral-500"></span>` : ''}</span>
           ${iconBtn('up', day, i, `${p.name} 위로`, '↑', day === 0 && i === 0)}
           ${iconBtn('down', day, i, `${p.name} 아래로`, '↓', day === c.days.length - 1 && i === ids.length - 1)}
           ${iconBtn('remove', day, i, `${p.name} 코스에서 빼기`, '✕')}</li>`;
@@ -534,10 +535,10 @@ function pickStops(c, day, onChange) {
   const draw = () => {
     const from = c.days.slice(0, day + 1).flat().map(findPlace).filter(Boolean).at(-1);
     $('[data-from]', dlg).textContent = from ? `${from.name}에서 가까운 순서` : '';
-    const q = input.value.trim().toLowerCase();
+    const q = input.value.trim();
     const rows = places
       .filter((p) => !region.value || p.region === region.value)
-      .filter((p) => !q || `${p.name}\n${p.region}`.toLowerCase().includes(q))
+      .filter((p) => !q || textMatches([p.name, p.region], q))
       .sort((a, b) => (from ? distance(from, a) - distance(from, b) : 0) || (c.status === 'plan' ? isWish(b) - isWish(a) : isWish(a) - isWish(b)) || (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
     const top = list.scrollTop;
     list.innerHTML = rows.map((p) => {

@@ -11,7 +11,7 @@ const CATS = {
   play: { label: '체험', color: '#dc2626' },
   etc: { label: '기타', color: '#525252' },
 };
-const FILTERS = { all: '전체', ...Object.fromEntries(Object.entries(CATS).map(([k, c]) => [k, c.label])), again: '찜/재방문' };
+const FILTERS = { all: '전체', ...Object.fromEntries(Object.entries(CATS).map(([k, c]) => [k, c.label])), wish: '가고 싶은 곳', again: '또 갈 곳' };
 // 저장값은 예전 별점과 같은 1~5라서 이전 기록과 백업이 그대로 이어진다
 const RATINGS = { 5: '강력추천', 4: '추천', 3: '쏘쏘', 2: '그저그래', 1: '비추천' };
 // 카카오 JavaScript 키. 등록한 주소에서만 작동하는 공개용 키이며, 설정 화면에 넣은 키가 있으면 그것을 쓴다
@@ -137,7 +137,7 @@ function sortImported(p) {
   return 'travel';
 }
 const matches = (p) =>
-  filter === 'all' || (filter === 'again' ? isWish(p) || p.revisit : p.category === filter);
+  filter === 'all' || (filter === 'wish' ? isWish(p) : filter === 'again' ? !isWish(p) && p.revisit : p.category === filter);
 
 async function reload() {
   places = await tx('readonly', (store) => store.getAll());
@@ -276,6 +276,11 @@ function clearFound() {
   found = null;
 }
 const plain = (s) => s.toLowerCase().replace(/\s/g, '');
+/** 띄어쓰기가 달라도, 여러 칸에 나뉜 낱말이어도 찾는다. 예: "순천만 습지", "여수 향일암" */
+function textMatches(fields, q) {
+  const text = fields.map(plain).join('\n');
+  return text.includes(plain(q)) || q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => text.includes(w));
+}
 /** 검색 결과와 같은 곳을 이미 기록했으면 그 기록 */
 function recordedAt(name, lat, lng) {
   const n = plain(name);
@@ -304,8 +309,8 @@ async function searchMap() {
   select(null);
   showPanel('<p class="px-4 py-3 text-sm text-neutral-500">찾는 중…</p>');
   // "여수 향일암"처럼 지역을 함께 써도 내 기록을 찾는다
-  const words = q.toLowerCase().split(' ');
-  const mine = places.filter((p) => plain(p.name).includes(plain(q)) || (words.length > 1 && words.every((w) => plain(p.region + p.name).includes(w)))).slice(0, 5);
+  const words = q.split(' ').length;
+  const mine = places.filter((p) => textMatches(words > 1 ? [p.region, p.name] : [p.name], q)).slice(0, 5);
   let rows = [];
   let failed = false;
   try { rows = await findPlaces(q, isCurrent, map.zoom() >= 12 ? map.center() : null); } catch (err) { console.error(err); failed = true; }
@@ -422,13 +427,13 @@ function refreshList() { // 조건을 바꾸면 맨 위부터
 function renderList() {
   renderRegions();
   const region = $('#region').value;
-  const q = $('#q').value.trim().toLowerCase();
+  const q = $('#q').value.trim();
   const byDate = (a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt;
   const sorter = $('#sort').value === 'rating' ? (a, b) => b.rating - a.rating || byDate(a, b) : byDate;
   const rows = places
     .filter(matches)
     .filter((p) => !region || p.region === region)
-    .filter((p) => !q || [p.name, p.region, p.summary, p.memo].join('\n').toLowerCase().includes(q))
+    .filter((p) => !q || textMatches([p.name, p.region, p.summary, p.memo], q))
     .sort(sorter);
   $('#list').innerHTML = rows.length
     ? `<p class="px-4 pt-3 text-sm text-neutral-500">${rows.length}곳</p><ul class="divide-y divide-neutral-100">${rows.map((p) => `<li><a href="#detail/${esc(p.id)}" class="flex items-center gap-3 px-4 py-3 active:bg-neutral-50">${placeSummary(p)}</a></li>`).join('')}</ul>`
@@ -439,9 +444,31 @@ function renderList() {
 let viewUrls = []; // 화면을 떠날 때 해제할 사진 URL
 const photoUrl = (blob) => { const u = URL.createObjectURL(blob); viewUrls.push(u); return u; };
 
+/** 사진을 화면 가득. 옆으로 밀어 넘기고, 두 손가락으로 확대한다. 휴대폰 뒤로 가기로도 닫힌다 */
+function showPhotos(urls, index, name) {
+  const dlg = document.createElement('dialog');
+  dlg.className = 'photo-view';
+  dlg.setAttribute('aria-label', `${name} 사진`);
+  dlg.innerHTML = `
+    <div class="no-bar flex h-full snap-x snap-mandatory overflow-x-auto">
+      ${urls.map((u, i) => `<img src="${u}" alt="${esc(name)} 사진 ${i + 1}" class="h-full w-full shrink-0 snap-center object-contain">`).join('')}</div>
+    <button type="button" aria-label="닫기" class="absolute right-3 flex h-11 w-11 items-center justify-center rounded-full bg-black/60 text-white">${icon('close')}</button>
+    ${urls.length > 1 ? '<p class="pointer-events-none absolute inset-x-0 text-center text-sm text-white"></p>' : ''}`;
+  document.body.append(dlg);
+  const strip = $('div', dlg);
+  const count = $('p', dlg);
+  const showCount = () => { if (count) count.textContent = `${Math.round(strip.scrollLeft / strip.clientWidth) + 1} / ${urls.length}`; };
+  strip.onscroll = showCount;
+  $('button', dlg).onclick = () => dlg.close();
+  dlg.onclose = () => dlg.remove();
+  dlg.showModal();
+  strip.scrollLeft = index * strip.clientWidth;
+  showCount();
+}
+
 async function renderDetail(id, isCurrent) {
   const p = findPlace(id);
-  if (!p) { location.replace('#list'); return; }
+  if (!p) { replaceHash('#list'); return; }
   const photos = await loadPhotos(p.photos);
   if (!isCurrent()) return;
   const c = CATS[p.category];
@@ -452,7 +479,7 @@ async function renderDetail(id, isCurrent) {
       <a href="#edit/${esc(p.id)}" class="flex h-11 items-center px-3 font-medium">수정</a>
     </header>
     ${photos.length ? `<div class="no-bar flex snap-x snap-mandatory gap-2 overflow-x-auto px-4">
-      ${photos.map((ph, i) => `<img src="${photoUrl(ph.blob)}" alt="${esc(p.name)} 사진 ${i + 1}" class="aspect-[4/3] snap-center rounded-2xl bg-neutral-100 object-contain ${photos.length > 1 ? 'w-[88%] shrink-0' : 'w-full'}">`).join('')}</div>` : ''}
+      ${photos.map((ph, i) => `<button type="button" data-photo="${i}" aria-label="사진 ${i + 1} 크게 보기" class="snap-center ${photos.length > 1 ? 'w-[88%] shrink-0' : 'w-full'}"><img src="${photoUrl(ph.blob)}" alt="${esc(p.name)} 사진 ${i + 1}" class="aspect-[4/3] w-full rounded-2xl bg-neutral-100 object-contain"></button>`).join('')}</div>` : ''}
     <div class="px-4 pb-10 pt-5">
       <p class="text-sm font-medium" style="color:${c.color}">${c.label}${p.region ? ` <span class="text-neutral-500">· ${esc(p.region)}</span>` : ''}</p>
       <h1 class="mt-1 break-words text-2xl font-bold">${esc(p.name)}</h1>
@@ -470,6 +497,8 @@ async function renderDetail(id, isCurrent) {
       </div>
     </div>`;
   el.onclick = async (e) => {
+    const photo = e.target.closest('[data-photo]');
+    if (photo) { showPhotos($$('[data-photo] img', el).map((x) => x.src), Number(photo.dataset.photo), p.name); return; }
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'back') goBack();
     if (act === 'show') showOnMap(p);
@@ -497,7 +526,7 @@ function showOnMap(p, replace = false) {
   if (!matches(p)) setFilter('all');
   select(p.id);
   map.view(p.lat, p.lng, Math.max(map.zoom(), 15));
-  if (replace) location.replace('#map'); else location.hash = '#map';
+  if (replace) replaceHash('#map'); else location.hash = '#map';
 }
 
 /* ---------- 추가 / 수정 ---------- */
@@ -560,7 +589,7 @@ const inputCls = 'w-full rounded-xl bg-neutral-100 px-4 text-base outline-none f
 /** course가 있으면 저장한 장소를 그 코스의 day번째 날에 담고 코스로 돌아간다 */
 async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
   const base = id ? findPlace(id) : null;
-  if (id && !base) { location.replace('#list'); return; }
+  if (id && !base) { replaceHash('#list'); return; }
   const photos = base ? await loadPhotos(base.photos) : [];
   if (!isCurrent()) return;
   const chosen = base || course ? null : toRecord; // 지도 검색에서 고른 곳
@@ -1027,7 +1056,7 @@ async function saveForm(form) {
     protectStorage();
     await reload();
     toast(course ? '코스에 담았어요' : '저장했어요');
-    if (course) location.replace(`#course-edit/${course.id}`); else showOnMap(place, true);
+    if (course) leaveTo(`#course-edit/${course.id}`); else if (d.base) leaveTo(`#detail/${place.id}`); else showOnMap(place, true);
   } catch (err) {
     saveError(err);
     d.busy = false;
@@ -1275,9 +1304,23 @@ async function importBackup(file) {
 /* ---------- 화면 이동 (주소의 # 사용 → 휴대폰 뒤로 가기 지원) ---------- */
 let currentHash = '';
 let depth = 0;
+let trail = []; // 지나온 화면. 바로 앞 화면이 무엇인지 알기 위해
+let replacing = false;
+let courseScroll = { hash: '', top: 0 }; // 코스에서 장소를 보고 돌아왔을 때 이어 볼 자리
+let shownHash = '';
 let restoring = false;
 let renderToken = 0;
 
+/** 지금 화면을 뒤로 가기에 남기지 않고 옮겨 간다 */
+function replaceHash(hash) {
+  if (location.hash === hash) return;
+  replacing = true;
+  location.replace(hash);
+}
+/** 할 일을 마친 입력 화면에서 hash로. 바로 앞 화면이 그곳이면 뒤로 가서 같은 화면이 두 번 쌓이지 않게 한다 */
+function leaveTo(hash) {
+  if (trail.at(-2) === hash) history.back(); else replaceHash(hash);
+}
 function goBack() {
   if (depth > 1) history.back(); else location.hash = '#map';
 }
@@ -1292,6 +1335,8 @@ async function render() {
 
   const view = { map: 'map', list: 'list', add: 'form', edit: 'form', visit: 'form', detail: 'detail', settings: 'settings',
     courses: 'course', course: 'course', 'course-edit': 'course' }[name] || 'map';
+  if (!$('#view-course').hidden) courseScroll = { hash: shownHash, top: $('#view-course').scrollTop };
+  shownHash = currentHash;
   if (!$('#view-list').hidden) listScroll = $('#view-list').scrollTop;
   for (const v of ['list', 'form', 'detail', 'course', 'settings']) $(`#view-${v}`).hidden = v !== view;
   $('#view-map').inert = view !== 'map';
@@ -1302,8 +1347,8 @@ async function render() {
     if (view === 'course') {
       const el = $('#view-course');
       el.oninput = null;
-      el.scrollTop = 0;
       if (name === 'courses') renderCourses(); else if (name === 'course') renderCourse(id); else renderCourseEdit(id);
+      el.scrollTop = courseScroll.hash === currentHash ? courseScroll.top : 0;
     }
     if (view === 'detail') { $('#view-detail').innerHTML = ''; await renderDetail(id, isCurrent); $('#view-detail').scrollTop = 0; }
     if (view === 'form') {
@@ -1317,6 +1362,8 @@ async function onHashChange() {
   const next = location.hash || '#map';
   if (draft?.dirty && next !== currentHash) {
     restoring = true;
+    replacing = false;
+    trail = [currentHash]; // 되돌리며 앞 화면이 달라질 수 있다
     location.hash = currentHash;
     const leave = await ask('저장하지 않고 나갈까요?', '입력한 내용이 사라져요.', [
       { label: '계속 작성', value: null, style: 'primary' }, { label: '나가기', value: true }]);
@@ -1324,6 +1371,9 @@ async function onHashChange() {
     return;
   }
   currentHash = next;
+  if (replacing) trail[Math.max(0, trail.length - 1)] = next;
+  else if (trail.at(-2) === next) trail.pop(); else trail.push(next);
+  replacing = false;
   depth++;
   render();
 }
@@ -1381,6 +1431,7 @@ async function start() {
   addEventListener('hashchange', onHashChange);
   addEventListener('visibilitychange', () => { if (document.hidden) keepDraft(); });
   currentHash = location.hash || '#map';
+  trail = [currentHash];
   [pendingDraft = null] = await loadPhotos([DRAFT_ID]).catch(() => []);
   render();
   if (places.length) protectStorage();
