@@ -2,11 +2,12 @@
 // 앱 파일: 인터넷 우선(항상 최신), 안 되면 저장본
 // 외부 라이브러리: 버전이 고정돼 있어 저장본 우선
 // 지도 타일: 한 번 본 지역만 저장 (최대 TILE_LIMIT장)
-const SHELL = 'places-shell-v3';
+const V = 4; // index.html의 ?v= 와 같게
+const SHELL = `places-shell-v${V}`;
 const TILES = 'places-tiles-v1';
 const TILE_LIMIT = 400;
 
-const LOCAL = ['./', 'app.js', 'maps.js', 'courses.js', 'manifest.json', 'icons/icon-192.png'];
+const LOCAL = ['./', `app.js?v=${V}`, `maps.js?v=${V}`, `courses.js?v=${V}`, 'manifest.json', 'icons/icon-192.png'];
 const LIBS = [
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
@@ -40,7 +41,7 @@ async function networkFirst(request) {
   const timeout = new Promise((resolve) => setTimeout(resolve, 3000));
   const fast = await Promise.race([network.catch(() => null), timeout]);
   if (fast) return fast;
-  return (await cache.match(request, { ignoreSearch: true })) || network;
+  return (await cache.match(request, { ignoreSearch: request.mode === 'navigate' })) || network;
 }
 
 async function tile(request, event) {

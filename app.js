@@ -158,10 +158,17 @@ const markers = new Map();
     html: `<svg width="32" height="40" viewBox="0 0 32 40"><path d="M16 39C10 31 2 24 2 15.500a14 14 0 0 1 28 0C30 24 22 31 16 39Z" fill="${CATS[category].color}" stroke="#fff" stroke-width="2"/>${inner}</svg>`,
   };
 }
-/** 큰 지도를 (다시) 만든다. 지도 모양을 바꿔도 보던 자리를 유지한다 */
+/** 큰 지도를 (다시) 만든다. 지도 모양을 바꿔도 보던 자리를 유지한다.
+    카카오가 늦으면 기본 지도로 먼저 열고, 준비되는 대로 바꾼다. 카카오 때문에 앱이 멈추는 일이 없어야 한다 */
 async function initMap() {
   if (mapStyle() === 'kakao') {
-    await loadKakao().catch((err) => { console.error(err); toast('카카오맵을 열지 못해 기본 지도로 보여요'); });
+    let late = false;
+    const ready = loadKakao().then(
+      () => { if (late && mapStyle() === 'kakao' && map.kind !== 'kakao') redrawMap().catch(console.error); },
+      (err) => { console.error(err); toast('카카오맵을 열지 못해 기본 지도로 보여요'); },
+    );
+    await Promise.race([ready, new Promise((r) => setTimeout(r, 1500))]);
+    late = true;
   }
   const at = map ? { ...map.center(), zoom: map.zoom() } : { lat: KOREA.center[0], lng: KOREA.center[1], zoom: KOREA.zoom };
   map?.remove();
@@ -1046,6 +1053,17 @@ async function onHashChange() {
 async function start() {
   $('#btn-locate').innerHTML = icon('locate');
   renderChips();
+  renderTabs('map');
+  // 휴대폰에 남은 예전 index.html과 섞여도 시작되게 한다
+  if (typeof createMap !== 'function') {
+    await new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.onload = resolve;
+      s.onerror = () => reject(new Error('maps.js'));
+      s.src = 'maps.js';
+      document.head.append(s);
+    });
+  }
   await initMap();
   document.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-filter]');
@@ -1084,4 +1102,8 @@ async function start() {
   render();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
 }
-start();
+start().catch(async (err) => {
+  console.error(err);
+  await ask('앱을 여는 중에 문제가 생겼어요', `기록은 이 기기에 그대로 있어요. 다시 열어도 같으면 이 화면을 캡처해 주세요. (${err?.message || err})`, [{ label: '다시 열기', value: true, style: 'primary' }]);
+  location.reload();
+});

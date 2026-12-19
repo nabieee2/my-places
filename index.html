@@ -22,6 +22,7 @@
     #app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
     #app > main { position: relative; flex: 1 1 0%; min-height: 0; }
     #view-map, #map { position: absolute; inset: 0; }
+    #map { position: absolute !important; } /* 카카오 지도가 바꾸지 못하게 */
     #pick-map, #course-map { height: 14rem; }
     #map, #pick-map, #course-map { isolation: isolate; background: #eef0f2; }
     .leaflet-container { font: inherit; }
@@ -92,8 +93,9 @@
   <noscript>이 앱을 쓰려면 JavaScript를 켜 주세요.</noscript>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
-  <script src="maps.js"></script>
-  <script src="courses.js"></script>
-  <script src="app.js"></script>
+  <!-- 파일을 고쳐 올릴 때마다 v를 올린다 (sw.js의 V와 같게). 예전 파일과 섞이지 않게 한다 -->
+  <script src="maps.js?v=4"></script>
+  <script src="courses.js?v=4"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

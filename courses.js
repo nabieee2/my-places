@@ -32,7 +32,7 @@ function dayDate(c, index) {
 function kmText(meters) {
   return meters < 1000 ? `${Math.round(meters / 10) * 10}m` : `${(meters / 1000).toFixed(meters < 10000 ? 1 : 0)}km`;
 }
-const distance = metersBetween;
+const distance = (a, b) => metersBetween(a, b);
 function courseMeta(c) {
   const stops = courseStops(c);
   const total = stops.slice(1).reduce((sum, p, i) => sum + distance(stops[i], p), 0);
