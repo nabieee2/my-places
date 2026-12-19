@@ -1425,7 +1425,7 @@ async function checkPositions(btn) {
       done++;
       try {
         const name = bare(p.name, p.region);
-        const r = name && (await searchKakao(`${p.region} ${p.name}`, null)).find((x) => x.region === p.region && bare(x.name, p.region) === name);
+        const r = name && (await searchKakao(`${p.region} ${p.name}`, null)).find((x) => x.region === p.region && (plain(x.name) === plain(p.name) || (name.length > 2 && bare(x.name, p.region) === name)));
         const gap = r ? metersBetween(p, r) : 0;
         if (gap > 700 && gap < 50000) off.push({ p, r, gap, on: true });
       } catch (err) { console.error(err); failed++; }
