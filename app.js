@@ -275,6 +275,16 @@ function clearFound() {
   found?.pin.remove();
   found = null;
 }
+const plain = (s) => s.toLowerCase().replace(/\s/g, '');
+/** 검색 결과와 같은 곳을 이미 기록했으면 그 기록 */
+function recordedAt(name, lat, lng) {
+  const n = plain(name);
+  return places.find((p) => {
+    const m = plain(p.name);
+    const gap = metersBetween(p, { lat, lng });
+    return (m === n && gap < 2000) || (gap < 100 && (m.includes(n) || n.includes(m)));
+  });
+}
 const showPanel = (html) => { $('#map-results').innerHTML = `<div class="max-h-[45vh] overflow-y-auto rounded-2xl bg-white shadow-lg">${html}</div>`; };
 function showHits() {
   const row = (i, name, sub, tag) => `<li><button type="button" data-hit="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
@@ -293,13 +303,19 @@ async function searchMap() {
   input.blur(); // 키보드를 내려 결과가 보이게
   select(null);
   showPanel('<p class="px-4 py-3 text-sm text-neutral-500">찾는 중…</p>');
-  const plain = (s) => s.toLowerCase().replace(/\s/g, '');
-  const mine = places.filter((p) => plain(p.name).includes(plain(q))).slice(0, 5).map((place) => ({ place }));
+  // "여수 향일암"처럼 지역을 함께 써도 내 기록을 찾는다
+  const words = q.toLowerCase().split(' ');
+  const mine = places.filter((p) => plain(p.name).includes(plain(q)) || (words.length > 1 && words.every((w) => plain(p.region + p.name).includes(w)))).slice(0, 5);
   let rows = [];
   let failed = false;
   try { rows = await findPlaces(q, isCurrent, map.zoom() >= 12 ? map.center() : null); } catch (err) { console.error(err); failed = true; }
   if (!isCurrent()) return;
-  mapHits = [...mine, ...rows.map((r) => ({ r }))];
+  const fresh = [];
+  for (const r of rows) {
+    const place = r.name && recordedAt(r.name, r.lat, r.lng);
+    if (!place) fresh.push({ r }); else if (!mine.includes(place)) mine.push(place);
+  }
+  mapHits = [...mine.map((place) => ({ place })), ...fresh];
   if (mapHits.length) showHits();
   else showPanel(`<p class="px-4 py-3 text-sm text-neutral-500">${failed ? '검색하지 못했어요. 인터넷 연결을 확인해 주세요.' : '결과가 없어요. 다른 이름이나 주소로 찾아 보세요.'}</p>`);
 }
@@ -376,7 +392,9 @@ function setFilter(key) {
   filter = key;
   renderChips();
   renderMarkers();
-  renderList();
+  refreshList();
+  const shown = places.filter(matches);
+  if (shown.length && !shown.some((p) => map.sees(p))) map.fit(shown, [140, 60, 80, 60], 14); // 화면에 하나도 없으면 있는 곳으로
 }
 function renderTabs(active) {
   const tabs = [['map', '지도', 'map'], ['list', '목록', 'list'], ['add', '기록 추가', 'plus'], ['courses', '코스', 'course'], ['settings', '설정', 'settings']];
@@ -387,15 +405,19 @@ function renderTabs(active) {
 
 /* ---------- 목록 ---------- */
 /** 지역 고르기. 기록에 있는 지역만, 몇 곳인지와 함께 보여 준다 */
-function renderRegions() {
-  const el = $('#region');
+function renderRegions(el = $('#region'), list = places.filter(matches)) {
   const count = new Map();
-  places.filter(matches).forEach((p) => count.set(p.region, (count.get(p.region) || 0) + 1));
+  list.forEach((p) => count.set(p.region, (count.get(p.region) || 0) + 1));
   const chosen = el.value;
   if (chosen && !count.has(chosen)) count.set(chosen, 0); // 카테고리를 바꿔도 고른 지역은 유지한다
   const names = [...count.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b, 'ko'));
   el.innerHTML = `<option value="">모든 지역</option>${names.map((n) => `<option value="${esc(n)}">${esc(n)} (${count.get(n)})</option>`).join('')}`;
   el.value = chosen;
+}
+let listScroll = 0; // 장소를 보고 돌아왔을 때 이어 볼 자리
+function refreshList() { // 조건을 바꾸면 맨 위부터
+  renderList();
+  $('#view-list').scrollTop = 0;
 }
 function renderList() {
   renderRegions();
@@ -442,6 +464,7 @@ async function renderDetail(id, isCurrent) {
       ${p.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(p.memo)}</p>` : ''}
       <div class="mt-8 flex flex-col gap-2">
         ${isWish(p) ? `<a href="#visit/${esc(p.id)}" class="flex h-12 items-center justify-center rounded-xl bg-neutral-900 font-medium text-white">다녀왔어요</a>` : ''}
+        <a href="https://map.kakao.com/link/to/${encodeURIComponent(p.name.replace(/[,/]/g, ' '))},${p.lat},${p.lng}" target="_blank" rel="noopener" class="flex h-12 items-center justify-center rounded-xl bg-neutral-100 font-medium">카카오맵 길찾기</a>
         <button type="button" data-act="show" class="h-12 rounded-xl bg-neutral-100 font-medium">지도에서 보기</button>
         <button type="button" data-act="delete" class="h-12 rounded-xl font-medium text-red-600">삭제</button>
       </div>
@@ -467,11 +490,12 @@ async function renderDetail(id, isCurrent) {
     }
   };
 }
-function showOnMap(p) {
+/** replace: 지금 화면(저장을 마친 입력 화면)을 뒤로 가기에 남기지 않는다 */
+function showOnMap(p, replace = false) {
   if (!matches(p)) setFilter('all');
   select(p.id);
   map.view(p.lat, p.lng, Math.max(map.zoom(), 15));
-  location.hash = '#map';
+  if (replace) location.replace('#map'); else location.hash = '#map';
 }
 
 /* ---------- 추가 / 수정 ---------- */
@@ -768,9 +792,9 @@ async function searchPlace() {
     if (draft !== d) return;
     searchResults = rows;
     box.innerHTML = rows.length
-      ? `<ul class="divide-y divide-neutral-100 rounded-xl ring-1 ring-neutral-200">${rows.map(({ name, sub, approx }, i) => `
+      ? `<ul class="divide-y divide-neutral-100 rounded-xl ring-1 ring-neutral-200">${rows.map(({ name, sub, approx, lat, lng }, i) => `
           <li><button type="button" data-result="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
-            <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(name)}</span>${approx ? '<span class="shrink-0 text-sm text-neutral-500">근처</span>' : ''}</span>
+            <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(name)}</span>${approx || recordedAt(name, lat, lng) ? `<span class="shrink-0 text-sm text-neutral-500">${approx ? '근처' : '내 기록'}</span>` : ''}</span>
             <span class="block truncate text-sm text-neutral-500">${esc(sub)}</span></button></li>`).join('')}</ul>`
       : '<p class="py-2 text-sm text-neutral-500">결과가 없어요. 동네나 도로 이름으로 찾은 뒤 지도를 탭해 보세요.</p>';
   } catch (err) {
@@ -875,6 +899,12 @@ async function saveForm(form) {
     : visited && form.date.value > today() ? '방문일은 오늘까지만 고를 수 있어요.' : '';
   $('#form-error').textContent = error;
   if (error) return;
+  const same = d.base ? null : recordedAt(name, d.lat, d.lng);
+  if (same) {
+    const ok = await ask('이미 기록한 곳이에요', `'${same.name}' 기록이 있어요. 하나 더 만들까요?`, [
+      { label: '그만두기', value: null, style: 'primary' }, { label: '하나 더 저장', value: true }]);
+    if (!ok || draft !== d || d.busy) return;
+  }
 
   d.busy = true;
   $('#btn-save').disabled = true;
@@ -912,7 +942,7 @@ async function saveForm(form) {
     navigator.storage?.persist?.().catch(() => {});
     await reload();
     toast(course ? '코스에 담았어요' : '저장했어요');
-    if (course) location.replace(`#course-edit/${course.id}`); else showOnMap(place);
+    if (course) location.replace(`#course-edit/${course.id}`); else showOnMap(place, true);
   } catch (err) {
     saveError(err);
     d.busy = false;
@@ -1159,10 +1189,11 @@ async function render() {
 
   const view = { map: 'map', list: 'list', add: 'form', edit: 'form', visit: 'form', detail: 'detail', settings: 'settings',
     courses: 'course', course: 'course', 'course-edit': 'course' }[name] || 'map';
+  if (!$('#view-list').hidden) listScroll = $('#view-list').scrollTop;
   for (const v of ['list', 'form', 'detail', 'course', 'settings']) $(`#view-${v}`).hidden = v !== view;
   $('#view-map').inert = view !== 'map';
   renderTabs(view === 'form' ? (name === 'add' ? 'add' : '') : view === 'course' ? 'courses' : view);
-  if (view === 'list') renderList();
+  if (view === 'list') { renderList(); $('#view-list').scrollTop = listScroll; }
   if (view === 'settings') renderSettings();
   try {
     if (view === 'course') {
@@ -1215,9 +1246,9 @@ async function start() {
     const chip = e.target.closest('[data-filter]');
     if (chip) setFilter(chip.dataset.filter);
   });
-  $('#q').oninput = renderList;
-  $('#sort').onchange = renderList;
-  $('#region').onchange = renderList;
+  $('#q').oninput = refreshList;
+  $('#sort').onchange = refreshList;
+  $('#region').onchange = refreshList;
   let me;
   $('#btn-locate').onclick = async () => {
     try {

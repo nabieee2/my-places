@@ -215,10 +215,56 @@ function renderCourseEdit(id) {
     if (act === 'add-day') c.days.push([]);
     if (act === 'remove-day') c.days.splice(day, 1);
     if (act === 'remove') c.days[day].splice(i, 1);
+    if (act === 'sort') { sortDay(c, day, refresh); return; }
+    if (act === 'unsort') c.days[day] = lastSort.before;
+    lastSort = null;
     if (act === 'up' || act === 'down') moveStop(c, day, i, act);
     saveCourse(c);
     refresh();
   };
+}
+/* ---------- 가까운 순서로 정리 ---------- */
+let lastSort = null; // 되돌리기용 { c, day, before }. 다른 것을 바꾸면 사라진다
+const routeLength = (stops) => stops.slice(1).reduce((sum, p, i) => sum + distance(stops[i], p), 0);
+/** from에서 출발해 stops를 모두 들르는 짧은 순서. 가까운 곳부터 고른 뒤, 구간을 뒤집어 더 짧아지면 바꾼다 */
+function shortRoute(from, stops) {
+  const rest = [...stops];
+  let path = [from];
+  while (rest.length) {
+    const here = path.at(-1);
+    const next = rest.reduce((best, p) => (distance(here, p) < distance(here, best) ? p : best));
+    path.push(...rest.splice(rest.indexOf(next), 1));
+  }
+  for (let better = true; better;) {
+    better = false;
+    for (let i = 1; i < path.length - 1; i++) {
+      for (let j = i + 1; j < path.length; j++) {
+        const now = distance(path[i - 1], path[i]) + (path[j + 1] ? distance(path[j], path[j + 1]) : 0);
+        const turned = distance(path[i - 1], path[j]) + (path[j + 1] ? distance(path[i], path[j + 1]) : 0);
+        if (turned < now - 1) {
+          path = [...path.slice(0, i), ...path.slice(i, j + 1).reverse(), ...path.slice(j + 1)];
+          better = true;
+        }
+      }
+    }
+  }
+  return path.slice(1);
+}
+/** 그날 안에서만 순서를 바꾼다. 첫날은 첫 장소에서, 다음 날부터는 전날 마지막 장소에서 출발한다 */
+function sortDay(c, day, refresh) {
+  const stops = c.days[day].map(findPlace).filter(Boolean);
+  const prev = c.days.slice(0, day).flat().map(findPlace).filter(Boolean).at(-1);
+  const from = prev || stops[0];
+  const before = prev ? stops : stops.slice(1);
+  const after = shortRoute(from, before);
+  const was = routeLength([from, ...before]);
+  const now = routeLength([from, ...after]);
+  if (was - now < 10) { toast('이미 가까운 순서예요'); return; }
+  lastSort = { c, day, before: c.days[day] };
+  c.days[day] = (prev ? after : [from, ...after]).map((p) => p.id);
+  saveCourse(c);
+  refresh();
+  toast(`직선거리 ${kmText(was)} → ${kmText(now)}`);
 }
 /** 하루의 맨 위/아래에서 더 움직이면 앞날/다음 날로 넘어간다 */
 function moveStop(c, day, i, dir) {
@@ -249,7 +295,11 @@ function renderCourseDays(c) {
           ${iconBtn('down', day, i, `${p.name} 아래로`, '↓', day === c.days.length - 1 && i === ids.length - 1)}
           ${iconBtn('remove', day, i, `${p.name} 코스에서 빼기`, '✕')}</li>`;
       }).join('')}</ol>
-      <button type="button" data-act="pick" data-day="${day}" class="mt-2 h-11 w-full rounded-xl bg-neutral-100 font-medium">장소 담기</button>
+      <div class="mt-2 flex gap-2">
+        <button type="button" data-act="pick" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">장소 담기</button>
+        ${lastSort?.c === c && lastSort.day === day ? `<button type="button" data-act="unsort" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">순서 되돌리기</button>`
+          : ids.length > (day ? 1 : 2) ? `<button type="button" data-act="sort" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">가까운 순서로</button>` : ''}
+      </div>
     </section>`).join('') + '<button type="button" data-act="add-day" class="h-11 rounded-xl font-medium text-neutral-600 ring-1 ring-neutral-200">하루 추가</button>';
 }
 
@@ -258,7 +308,10 @@ function pickStops(c, day, onChange) {
   const dlg = $('#dialog');
   dlg.innerHTML = `
     <h2 id="dialog-title" class="text-lg font-semibold">${day + 1}일차에 담기</h2>
-    <input type="search" placeholder="이름, 지역 검색" aria-label="담을 장소 검색" class="mt-3 h-11 ${inputCls}">
+    <div class="mt-3 grid grid-cols-2 gap-2">
+      <select aria-label="지역" class="h-11 min-w-0 rounded-xl bg-neutral-100 px-3 text-base outline-none focus:ring-2 focus:ring-neutral-900"></select>
+      <input type="search" placeholder="이름 검색" aria-label="담을 장소 검색" class="h-11 min-w-0 ${inputCls}">
+    </div>
     <ul class="mt-2 h-[42vh] divide-y divide-neutral-100 overflow-y-auto"></ul>
     <div class="mt-3 flex flex-col gap-2">
       <button type="button" data-close class="h-11 rounded-xl bg-neutral-900 font-medium text-white">완료</button>
@@ -266,29 +319,35 @@ function pickStops(c, day, onChange) {
     </div>`;
   const input = $('input', dlg);
   const list = $('ul', dlg);
+  const region = $('select', dlg);
+  renderRegions(region, places);
   const draw = () => {
     const q = input.value.trim().toLowerCase();
     const rows = places
+      .filter((p) => !region.value || p.region === region.value)
       .filter((p) => !q || `${p.name}\n${p.region}`.toLowerCase().includes(q))
       .sort((a, b) => (c.status === 'plan' ? isWish(b) - isWish(a) : isWish(a) - isWish(b)) || (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
     const top = list.scrollTop;
     list.innerHTML = rows.map((p) => {
       const count = c.days.flat().filter((id) => id === p.id).length;
       const meta = [p.region, isWish(p) ? '가고 싶은 곳' : prettyDate(p.date)].filter(Boolean).map(esc).join(' · ');
-      return `<li><button type="button" data-pick="${esc(p.id)}" class="flex w-full items-center gap-3 py-2.5 text-left active:bg-neutral-50">
+      return `<li class="flex items-center"><button type="button" data-pick="${esc(p.id)}" class="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left active:bg-neutral-50">
         <span class="h-2 w-2 shrink-0 rounded-full" style="background:${CATS[p.category].color}"></span>
         <span class="min-w-0 flex-1"><span class="block truncate font-medium">${esc(p.name)}</span><span class="block truncate text-sm text-neutral-500">${meta}</span></span>
-        ${count ? `<span class="shrink-0 text-sm font-medium">담음${count > 1 ? ` ${count}번` : ''}</span>` : ''}</button></li>`;
+        ${count ? `<span class="shrink-0 text-sm font-medium">담음${count > 1 ? ` ${count}번` : ''}</span>` : ''}</button>
+        ${c.days[day].includes(p.id) ? `<button type="button" data-unpick="${esc(p.id)}" aria-label="${esc(p.name)} 빼기" class="h-11 w-11 shrink-0 text-lg text-neutral-600">✕</button>` : ''}</li>`;
     }).join('') || `<li class="py-10 text-center text-sm text-neutral-500">${places.length ? '맞는 장소가 없어요' : '아직 기록한 장소가 없어요'}</li>`;
     list.scrollTop = top;
   };
   draw();
-  input.oninput = draw;
+  input.oninput = region.onchange = () => { draw(); list.scrollTop = 0; };
   dlg.oncancel = null;
   dlg.onclick = (e) => {
     const pick = e.target.closest('[data-pick]');
-    if (pick) {
-      c.days[day].push(pick.dataset.pick);
+    const unpick = e.target.closest('[data-unpick]');
+    if (pick || unpick) {
+      if (pick) c.days[day].push(pick.dataset.pick); else c.days[day].splice(c.days[day].lastIndexOf(unpick.dataset.unpick), 1);
+      lastSort = null;
       saveCourse(c);
       draw();
       onChange();

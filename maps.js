@@ -1,6 +1,6 @@
 'use strict';
 /* 지도 두 종류(카카오맵, OpenStreetMap)를 같은 방법으로 쓰게 해 주는 얇은 층. app.js보다 먼저 불러온다.
-   createMap()이 돌려주는 것: view, center, zoom, fit, onTap, onZoom, pin, dot, line, remove
+   createMap()이 돌려주는 것: view, center, zoom, fit, onTap, onZoom, sees, pin, dot, line, remove
    확대 단계는 OpenStreetMap 기준(클수록 자세함)으로 통일한다. */
 
 // CARTO Positron은 API 키가 필요해져서, 같은 OSM 타일을 CSS로 연하게 만든 모양을 대신 제공한다
@@ -62,6 +62,7 @@ function leafletMap(el, className, lat, lng, zoom) {
     },
     onTap: (fn) => { m.on('click', (e) => { const p = e.latlng.wrap(); fn(p.lat, p.lng); }); },
     onZoom: (fn) => { m.on('zoomend', fn); },
+    sees: (p) => m.getBounds().contains([p.lat, p.lng]),
     pin: (la, ln, { html, cls, title = '', onTap, round = false }) => { // round: 가운데가 그 자리에 놓이는 둥근 핀
       const marker = L.marker([la, ln], { icon: divIcon(html, cls, round), title, interactive: Boolean(onTap) }).addTo(m);
       if (onTap) marker.on('click', onTap);
@@ -106,6 +107,7 @@ function kakaoMap(el, className, lat, lng, zoom) {
     },
     onTap: (fn) => { k.event.addListener(m, 'click', (e) => fn(e.latLng.getLat(), e.latLng.getLng())); },
     onZoom: (fn) => { k.event.addListener(m, 'zoom_changed', fn); },
+    sees: (p) => m.getBounds().contain(at(p.lat, p.lng)),
     pin: (la, ln, { html, cls, title = '', onTap, round = false }) => {
       const node = document.createElement(onTap ? 'button' : 'div');
       const draw = (h, c) => { node.className = `${c} kakao-pin`; node.innerHTML = h; };
