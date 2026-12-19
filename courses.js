@@ -12,6 +12,8 @@ const courseStops = (c) => c.days.flat().map(findPlace).filter(Boolean);
 const courseIsEmpty = (c) => !c.name && !c.memo && !c.days.flat().length;
 
 function closeCourse() {
+  clearTimeout(roadTimer);
+  shownCourse = null;
   courseMap?.remove();
   courseMap = null;
   courseLayer = [];
@@ -35,13 +37,141 @@ function kmText(meters) {
 const distance = (a, b) => metersBetween(a, b);
 function courseMeta(c) {
   const stops = courseStops(c);
-  const total = stops.slice(1).reduce((sum, p, i) => sum + distance(stops[i], p), 0);
+  const total = routeLength(stops);
   return [
     c.start ? prettyDate(c.start) : '',
     c.days.length > 1 ? `${c.days.length}일` : '',
     `${stops.length}곳`,
-    total ? `직선거리 ${kmText(total)}` : '',
+    driveSum(stops) || (total ? `직선거리 ${kmText(total)}` : ''),
   ].filter(Boolean).join(' · ');
+}
+
+/* ---------- 차로 가는 길 ----------
+   OpenStreetMap 도로로 계산하는 무료 공개 서버(OSRM). 장소 이름은 보내지 않고 좌표만 보낸다.
+   구간 { m: 거리, s: 초, ferry: 배를 타는지, far: 찻길이 닿지 않는 거리, none: 길이 없음 }은 기기에 저장해 다시 묻지 않는다 */
+const ROAD_SERVERS = ['https://routing.openstreetmap.de/routed-car', 'https://router.project-osrm.org'];
+const ROAD_LIMIT = 800;
+const roadLines = new Map(); // 지도에 그릴 길. 앱을 켜 둔 동안만 기억한다
+const roadFailed = new Set();
+let roadCache = null;
+let roadTimer;
+let shownCourse = null; // 지금 화면에 열린 코스
+
+const coord = (p) => `${p.lng.toFixed(5)},${p.lat.toFixed(5)}`;
+const routeKey = (stops) => stops.map(coord).join(';');
+function roads() {
+  if (!roadCache) {
+    try { roadCache = new Map(JSON.parse(prefs.get('roads', '[]'))); } catch { roadCache = new Map(); }
+  }
+  return roadCache;
+}
+const roadOf = (a, b) => roads().get(routeKey([a, b]));
+function timeText(seconds) {
+  const min = Math.max(1, Math.round(seconds / 60));
+  return min < 60 ? `${min}분` : `${Math.floor(min / 60)}시간${min % 60 ? ` ${min % 60}분` : ''}`;
+}
+/** 길이 없으면 null, 서버가 안 되면 예외 */
+async function askRoad(kind, stops, query) {
+  let last;
+  for (const server of ROAD_SERVERS) {
+    try {
+      const res = await fetch(`${server}/${kind}/v1/driving/${routeKey(stops)}?${query}`, { signal: AbortSignal.timeout?.(10000) });
+      const data = await res.json();
+      if (data.code === 'Ok') return data;
+      if (data.code === 'NoRoute') return null;
+      throw new Error(`road ${data.code}`);
+    } catch (err) { last = err; }
+  }
+  throw last;
+}
+/** 순서대로 들르는 길을 찾아 구간과 선을 기억한다 */
+async function loadRoads(stops) {
+  let line = [];
+  for (let from = 0; from < stops.length - 1; from += 49) line = line.concat(await loadRoadPart(stops.slice(from, from + 50)));
+  roadLines.set(routeKey(stops), line);
+  prefs.set('roads', JSON.stringify([...roads()].slice(-ROAD_LIMIT)));
+}
+async function loadRoadPart(stops) {
+  const known = stops.slice(1).every((p, i) => roadOf(stops[i], p));
+  const data = await askRoad('route', stops, `overview=simplified&geometries=geojson${known ? '' : '&steps=true'}`); // steps: 배를 타는지 알기 위해
+  if (!data) {
+    if (stops.length === 2) { roads().set(routeKey(stops), { none: true }); return stops; }
+    let line = []; // 이어지지 않는 구간이 섞여 있으면 하나씩 찾는다
+    for (let i = 1; i < stops.length; i++) line = line.concat(await loadRoadPart([stops[i - 1], stops[i]]));
+    return line;
+  }
+  const route = data.routes[0];
+  if (!known) {
+    route.legs.forEach((leg, i) => {
+      const far = [i, i + 1].map((x) => data.waypoints[x].distance).filter((m) => m >= 500).reduce((sum, m) => sum + m, 0);
+      roads().set(routeKey([stops[i], stops[i + 1]]), {
+        m: Math.round(leg.distance), s: Math.round(leg.duration), far: Math.round(far), ferry: leg.steps.some((x) => x.mode === 'ferry'),
+      });
+    });
+  }
+  return route.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }));
+}
+/** 모든 구간을 알 때만 합계를 보여 준다 */
+function sumLegs(legs) {
+  if (!legs.length || !legs.every(Boolean)) return '';
+  const drive = legs.filter((x) => !x.none);
+  const m = drive.reduce((sum, x) => sum + x.m, 0);
+  return m ? `차로 ${kmText(m)} · ${timeText(drive.reduce((sum, x) => sum + x.s, 0))}` : '';
+}
+const legsOf = (stops) => stops.slice(1).map((p, i) => roadOf(stops[i], p));
+const driveSum = (stops) => sumLegs(legsOf(stops));
+function legText(a, b, failed) {
+  if (distance(a, b) < 50) return '바로 옆';
+  const leg = roadOf(a, b);
+  const straight = `직선 ${kmText(distance(a, b))}`;
+  if (!leg) return failed ? straight : '찻길 찾는 중…';
+  if (leg.none) return `찻길로 이어지지 않아요 · ${straight}`;
+  return [`차로 ${kmText(leg.m)}`, `${leg.ferry ? '배 포함 ' : ''}${timeText(leg.s)}`, leg.far ? `걷거나 배로 ${kmText(leg.far)} 더` : ''].filter(Boolean).join(' · ');
+}
+/** 화면의 거리 글자를 채운다. data-leg는 도착하는 장소의 순번 */
+function showRoads(c) {
+  const el = $('#view-course');
+  const stops = courseStops(c);
+  const failed = roadFailed.has(routeKey(stops));
+  $$('[data-leg]', el).forEach((x) => { const i = Number(x.dataset.leg); x.textContent = legText(stops[i - 1], stops[i], failed); });
+  const legs = [null, ...legsOf(stops)];
+  let n = 0;
+  c.days.forEach((ids, day) => {
+    const start = n;
+    n += ids.map(findPlace).filter(Boolean).length;
+    const box = $(`[data-sum="${day}"]`, el);
+    if (box) box.textContent = sumLegs(legs.slice(Math.max(1, start), n));
+  });
+  const meta = $('#course-meta');
+  if (meta) meta.textContent = courseMeta(c);
+}
+/** 거리를 채우고, 모르는 길은 찾아서 다시 채운다. 편집 중에는 잠깐 기다렸다 한 번만 묻는다 */
+function updateRoads(c, delay = 0) {
+  clearTimeout(roadTimer);
+  const stops = courseStops(c);
+  const key = routeKey(stops);
+  roadFailed.delete(key);
+  showRoads(c);
+  if (stops.length < 2 || roadLines.has(key)) return;
+  roadTimer = setTimeout(async () => {
+    try { await loadRoads(stops); } catch (err) { console.error(err); roadFailed.add(key); }
+    if (shownCourse !== c || routeKey(courseStops(c)) !== key) return;
+    showRoads(c);
+    if (roadLines.has(key)) drawCourse(c);
+  }, delay);
+}
+/** 목록에서 아직 거리를 모르는 코스를 하나씩 채운다 */
+async function fillCourseList(list) {
+  for (const c of list) {
+    const stops = courseStops(c);
+    if (stops.length < 2 || legsOf(stops).every(Boolean)) continue;
+    try { await loadRoads(stops); } catch (err) { console.error(err); return; }
+    if (currentHash !== '#courses') return;
+    const box = $(`[data-meta="${c.id}"]`);
+    if (box) box.textContent = courseMeta(c);
+    await new Promise((r) => setTimeout(r, 1000)); // 무료 서버라 천천히 묻는다
+    if (currentHash !== '#courses') return;
+  }
 }
 
 /* ---------- 코스 목록 ---------- */
@@ -60,7 +190,7 @@ async function renderCourses() {
         <ul class="divide-y divide-neutral-100">${rows.map((c) => `
           <li><a href="#course/${esc(c.id)}" class="block py-4 active:bg-neutral-50">
             <span class="block truncate font-semibold">${esc(courseName(c))}</span>
-            <span class="mt-0.5 block text-sm text-neutral-500">${courseMeta(c)}</span>
+            <span data-meta="${esc(c.id)}" class="mt-0.5 block text-sm text-neutral-500">${courseMeta(c)}</span>
             <span class="mt-0.5 block truncate text-sm text-neutral-600">${courseStops(c).map((p) => esc(p.name)).join(' → ')}</span>
           </a></li>`).join('')}</ul></section>` : '';
   };
@@ -82,10 +212,12 @@ async function renderCourses() {
     await saveCourse(c);
     location.hash = `#course-edit/${c.id}`;
   };
+  fillCourseList(sorted);
 }
 
 /* ---------- 코스 지도 ---------- */
 function drawCourse(c) {
+  shownCourse = c;
   if (!courseMap) {
     const at = map.center();
     courseMap = createMap('course-map', at.lat, at.lng, map.zoom());
@@ -94,7 +226,8 @@ function drawCourse(c) {
   courseLayer = [];
   const stops = courseStops(c);
   if (!stops.length) return;
-  courseLayer.push(courseMap.line(stops, c.status === 'plan'));
+  const road = roadLines.get(routeKey(stops)); // 찻길은 실선, 아직 모르면 점선으로 곧게 잇는다
+  courseLayer.push(courseMap.line(road || stops, !road));
   // 같은 곳을 두 번 들르면 핀 하나에 번호를 함께 적는다
   const numbers = new Map();
   stops.forEach((p, i) => numbers.set(p, [...(numbers.get(p) || []), i + 1]));
@@ -107,10 +240,11 @@ function drawCourse(c) {
       html: `<svg width="32" height="40" viewBox="0 0 32 40"><path d="M16 39C10 31 2 24 2 15.500a14 14 0 0 1 28 0C30 24 22 31 16 39Z" fill="${CATS[p.category].color}" stroke="#fff" stroke-width="2"/><text x="16" y="20.500" text-anchor="middle" font-size="${label.length > 2 ? 10 : 14}" font-weight="700" fill="#fff">${label}</text></svg>`,
     }));
   });
-  courseMap.fit(stops, [50, 30, 20, 30], 15);
+  courseMap.fit([...stops, ...(road || [])], [50, 30, 20, 30], 15);
 }
 
 /* ---------- 코스 보기 ---------- */
+const kakaoSpot = (p) => `${encodeURIComponent(p.name.replace(/[,/]/g, ' '))},${p.lat},${p.lng}`;
 function renderCourse(id) {
   const c = findCourse(id);
   if (!c) { location.replace('#courses'); return; }
@@ -119,14 +253,15 @@ function renderCourse(id) {
   const dayHtml = (ids, i) => {
     const stops = ids.map(findPlace).filter(Boolean);
     const rows = stops.map((p) => {
-      const gap = prev ? `<p class="py-1 pl-10 text-sm text-neutral-500">↓ 직선 ${kmText(distance(prev, p))}</p>` : '';
+      const gap = prev ? `<a href="https://map.kakao.com/link/by/car/${kakaoSpot(prev)}/${kakaoSpot(p)}" target="_blank" rel="noopener" class="flex min-h-11 items-center gap-2 pl-10 text-sm text-neutral-500 active:bg-neutral-50">
+        <span class="min-w-0 flex-1">↓ <span data-leg="${n}"></span></span><span class="shrink-0 font-medium text-neutral-900">길찾기</span></a>` : '';
       prev = p;
       n += 1;
       return `<li>${gap}<a href="#detail/${esc(p.id)}" class="flex items-center gap-3 py-2 active:bg-neutral-50">
         <span class="w-7 shrink-0 text-center text-lg font-bold">${n}</span>${placeSummary(p)}</a></li>`;
     }).join('');
     const title = [c.days.length > 1 ? `${i + 1}일차` : '', dayDate(c, i)].filter(Boolean).join(' · ');
-    return `<section>${title ? `<h2 class="mb-1 font-semibold">${title}</h2>` : ''}
+    return `<section>${title ? `<h2 class="font-semibold">${title}</h2>` : ''}${c.days.length > 1 ? `<p data-sum="${i}" class="mb-1 text-sm text-neutral-500"></p>` : ''}
       ${rows ? `<ol>${rows}</ol>` : '<p class="py-2 text-sm text-neutral-500">아직 담은 장소가 없어요</p>'}</section>`;
   };
   const el = $('#view-course');
@@ -140,13 +275,15 @@ function renderCourse(id) {
       <div>
         <p class="text-sm font-medium text-neutral-500">${c.status === 'plan' ? '계획 중' : '다녀온 코스'}</p>
         <h1 class="mt-1 break-words text-2xl font-bold">${esc(courseName(c))}</h1>
-        <p class="mt-1 text-sm text-neutral-500">${courseMeta(c)}</p>
+        <p id="course-meta" class="mt-1 text-sm text-neutral-500"></p>
         ${c.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(c.memo)}</p>` : ''}
       </div>
       ${c.days.map(dayHtml).join('')}
+      ${n > 1 ? '<p class="text-sm leading-relaxed text-neutral-500">시간은 길이 막히지 않을 때 기준이고, 배를 기다리는 시간은 빠져 있어요. 길찾기를 누르면 카카오맵에서 지금 교통 상황으로 볼 수 있어요. 도로 자료 © OpenStreetMap</p>' : ''}
       ${c.status === 'plan' && n ? '<button type="button" data-act="done" class="h-12 rounded-xl bg-neutral-900 font-medium text-white">이 코스 다녀왔어요</button>' : ''}
     </div>`;
   drawCourse(c);
+  updateRoads(c);
   el.onclick = async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'back') location.hash = '#courses';
@@ -176,13 +313,14 @@ function renderCourseEdit(id) {
         <input name="course-name" maxlength="60" autocomplete="off" placeholder="예: 여수 1박 2일" value="${esc(c.name)}" class="h-12 ${inputCls}"></label>
       <label class="flex flex-col gap-2"><span class="text-sm font-medium">시작하는 날 (선택)</span>
         <input name="course-start" type="date" value="${esc(c.start)}" class="h-12 appearance-none ${inputCls}"></label>
+      <p id="course-meta" class="text-sm font-medium"></p>
       <div id="course-days" class="flex flex-col gap-6"></div>
       <label class="flex flex-col gap-2"><span class="text-sm font-medium">메모</span>
         <textarea name="course-memo" rows="3" maxlength="5000" class="py-3 ${inputCls}">${esc(c.memo)}</textarea></label>
       <p class="text-sm text-neutral-500">바뀐 내용은 바로 저장돼요.</p>
       <button type="button" data-act="delete" class="h-12 rounded-xl font-medium text-red-600">코스 삭제</button>
     </div>`;
-  const refresh = () => { renderCourseDays(c); drawCourse(c); };
+  const refresh = () => { renderCourseDays(c); drawCourse(c); updateRoads(c, 600); };
   refresh();
 
   el.oninput = (e) => {
@@ -190,8 +328,8 @@ function renderCourseEdit(id) {
     if (!key) return;
     c[key] = key === 'name' ? e.target.value.trim() : e.target.value;
     saveCourse(c);
-    if (key === 'start') renderCourseDays(c);
-    if (key === 'status') drawCourse(c);
+    if (key === 'start') { renderCourseDays(c); showRoads(c); }
+
   };
   el.onclick = async (e) => {
     const btn = e.target.closest('button[data-act]');
@@ -215,7 +353,7 @@ function renderCourseEdit(id) {
     if (act === 'add-day') c.days.push([]);
     if (act === 'remove-day') c.days.splice(day, 1);
     if (act === 'remove') c.days[day].splice(i, 1);
-    if (act === 'sort') { sortDay(c, day, refresh); return; }
+    if (act === 'sort') { sortDay(c, day, refresh, btn); return; }
     if (act === 'unsort') c.days[day] = lastSort.before;
     lastSort = null;
     if (act === 'up' || act === 'down') moveStop(c, day, i, act);
@@ -223,50 +361,72 @@ function renderCourseEdit(id) {
     refresh();
   };
 }
-/* ---------- 가까운 순서로 정리 ---------- */
+/* ---------- 빠른 순서로 정리 ---------- */
 let lastSort = null; // 되돌리기용 { c, day, before }. 다른 것을 바꾸면 사라진다
-const routeLength = (stops) => stops.slice(1).reduce((sum, p, i) => sum + distance(stops[i], p), 0);
-/** from에서 출발해 stops를 모두 들르는 짧은 순서. 가까운 곳부터 고른 뒤, 구간을 뒤집어 더 짧아지면 바꾼다 */
-function shortRoute(from, stops) {
+const NO_ROAD = 1e7;
+const routeLength = (stops, cost = distance) => stops.slice(1).reduce((sum, p, i) => sum + cost(stops[i], p), 0);
+/** from에서 출발해 stops를 모두 들르는 좋은 순서. 지금 순서와 가까운 곳부터 고른 순서를 각각 다듬어 나은 쪽을 쓴다 */
+function shortRoute(from, stops, cost = distance) {
   const rest = [...stops];
-  let path = [from];
+  const greedy = [from];
   while (rest.length) {
-    const here = path.at(-1);
-    const next = rest.reduce((best, p) => (distance(here, p) < distance(here, best) ? p : best));
-    path.push(...rest.splice(rest.indexOf(next), 1));
+    const here = greedy.at(-1);
+    const next = rest.reduce((best, p) => (cost(here, p) < cost(here, best) ? p : best));
+    greedy.push(...rest.splice(rest.indexOf(next), 1));
   }
-  for (let better = true; better;) {
-    better = false;
-    for (let i = 1; i < path.length - 1; i++) {
-      for (let j = i + 1; j < path.length; j++) {
-        const now = distance(path[i - 1], path[i]) + (path[j + 1] ? distance(path[j], path[j + 1]) : 0);
-        const turned = distance(path[i - 1], path[j]) + (path[j + 1] ? distance(path[i], path[j + 1]) : 0);
-        if (turned < now - 1) {
-          path = [...path.slice(0, i), ...path.slice(i, j + 1).reverse(), ...path.slice(j + 1)];
-          better = true;
+  const improve = (path) => { // 구간을 뒤집어 짧아지면 바꾼다. 오가는 길이 다를 수 있어 전체를 다시 잰다
+    let best = routeLength(path, cost);
+    for (let better = true; better;) {
+      better = false;
+      for (let i = 1; i < path.length - 1; i++) {
+        for (let j = i + 1; j < path.length; j++) {
+          const turned = [...path.slice(0, i), ...path.slice(i, j + 1).reverse(), ...path.slice(j + 1)];
+          const length = routeLength(turned, cost);
+          if (length < best - 1) { path = turned; best = length; better = true; }
         }
       }
     }
-  }
-  return path.slice(1);
+    return { path, best };
+  };
+  const [a, b] = [improve([from, ...stops]), improve(greedy)];
+  return (b.best < a.best ? b : a).path.slice(1);
 }
 /** 그날 안에서만 순서를 바꾼다. 첫날은 첫 장소에서, 다음 날부터는 전날 마지막 장소에서 출발한다 */
-function sortDay(c, day, refresh) {
+async function sortDay(c, day, refresh, btn) {
+  const ids = c.days[day].join();
   const stops = c.days[day].map(findPlace).filter(Boolean);
   const prev = c.days.slice(0, day).flat().map(findPlace).filter(Boolean).at(-1);
   const from = prev || stops[0];
   const before = prev ? stops : stops.slice(1);
-  const after = shortRoute(from, before);
-  const was = routeLength([from, ...before]);
-  const now = routeLength([from, ...after]);
-  if (was - now < 10) { toast('이미 가까운 순서예요'); return; }
+  btn.disabled = true;
+  btn.textContent = '찾는 중…';
+  let cost = distance;
+  let byRoad = false;
+  try {
+    const all = [...new Set([from, ...before])];
+    const data = all.length > 1 && await askRoad('table', all, 'annotations=duration');
+    if (data) {
+      const at = new Map(all.map((p, i) => [p, i]));
+      cost = (a, b) => data.durations[at.get(a)][at.get(b)] ?? NO_ROAD;
+      byRoad = true;
+    }
+  } catch (err) { console.error(err); }
+  if (shownCourse !== c || !btn.isConnected || c.days[day]?.join() !== ids) return; // 기다리는 동안 바뀌었으면 그만둔다
+  const after = shortRoute(from, before, cost);
+  const was = routeLength([from, ...before], cost);
+  const now = routeLength([from, ...after], cost);
+  if (was - now < (byRoad ? 60 : 10)) {
+    refresh();
+    toast(byRoad ? '이미 빠른 순서예요' : '찻길을 못 찾아 직선거리로 봤는데, 이미 가까운 순서예요');
+    return;
+  }
   lastSort = { c, day, before: c.days[day] };
   c.days[day] = (prev ? after : [from, ...after]).map((p) => p.id);
   saveCourse(c);
   refresh();
-  toast(`직선거리 ${kmText(was)} → ${kmText(now)}`);
-}
-/** 하루의 맨 위/아래에서 더 움직이면 앞날/다음 날로 넘어간다 */
+  toast(!byRoad ? `찻길을 못 찾아 직선거리로 정리했어요. ${kmText(was)} → ${kmText(now)}`
+    : was < NO_ROAD ? `차로 ${timeText(was)} → ${timeText(now)}` : '빠른 순서로 정리했어요');
+}/** 하루의 맨 위/아래에서 더 움직이면 앞날/다음 날로 넘어간다 */
 function moveStop(c, day, i, dir) {
   const [id] = c.days[day].splice(i, 1);
   if (dir === 'up') {
@@ -281,7 +441,7 @@ function renderCourseDays(c) {
   $('#course-days').innerHTML = c.days.map((ids, day) => `
     <section>
       <div class="flex h-11 items-center justify-between">
-        <h2 class="font-semibold">${day + 1}일차${c.start ? ` <span class="font-normal text-neutral-500">${dayDate(c, day)}</span>` : ''}</h2>
+        <h2 class="font-semibold">${day + 1}일차${c.start ? ` <span class="font-normal text-neutral-500">${dayDate(c, day)}</span>` : ''}${c.days.length > 1 ? ` <span data-sum="${day}" class="text-sm font-normal text-neutral-500"></span>` : ''}</h2>
         ${!ids.length && c.days.length > 1 ? `<button type="button" data-act="remove-day" data-day="${day}" class="h-11 px-2 text-sm text-neutral-500">이 날 빼기</button>` : ''}
       </div>
       <ol class="divide-y divide-neutral-100">${ids.map((id, i) => {
@@ -290,7 +450,7 @@ function renderCourseDays(c) {
         n += 1;
         return `<li class="flex items-center gap-2 py-1">
           <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white" style="background:${CATS[p.category].color}">${n}</span>
-          <span class="min-w-0 flex-1 truncate">${esc(p.name)}</span>
+          <span class="min-w-0 flex-1"><span class="block truncate">${esc(p.name)}</span>${n > 1 ? `<span data-leg="${n - 1}" class="block text-xs text-neutral-500"></span>` : ''}</span>
           ${iconBtn('up', day, i, `${p.name} 위로`, '↑', day === 0 && i === 0)}
           ${iconBtn('down', day, i, `${p.name} 아래로`, '↓', day === c.days.length - 1 && i === ids.length - 1)}
           ${iconBtn('remove', day, i, `${p.name} 코스에서 빼기`, '✕')}</li>`;
@@ -298,7 +458,7 @@ function renderCourseDays(c) {
       <div class="mt-2 flex gap-2">
         <button type="button" data-act="pick" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">장소 담기</button>
         ${lastSort?.c === c && lastSort.day === day ? `<button type="button" data-act="unsort" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">순서 되돌리기</button>`
-          : ids.length > (day ? 1 : 2) ? `<button type="button" data-act="sort" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">가까운 순서로</button>` : ''}
+          : ids.length > (day ? 1 : 2) ? `<button type="button" data-act="sort" data-day="${day}" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">빠른 순서로</button>` : ''}
       </div>
     </section>`).join('') + '<button type="button" data-act="add-day" class="h-11 rounded-xl font-medium text-neutral-600 ring-1 ring-neutral-200">하루 추가</button>';
 }

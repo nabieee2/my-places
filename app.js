@@ -464,7 +464,7 @@ async function renderDetail(id, isCurrent) {
       ${p.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(p.memo)}</p>` : ''}
       <div class="mt-8 flex flex-col gap-2">
         ${isWish(p) ? `<a href="#visit/${esc(p.id)}" class="flex h-12 items-center justify-center rounded-xl bg-neutral-900 font-medium text-white">다녀왔어요</a>` : ''}
-        <a href="https://map.kakao.com/link/to/${encodeURIComponent(p.name.replace(/[,/]/g, ' '))},${p.lat},${p.lng}" target="_blank" rel="noopener" class="flex h-12 items-center justify-center rounded-xl bg-neutral-100 font-medium">카카오맵 길찾기</a>
+        <a href="https://map.kakao.com/link/to/${kakaoSpot(p)}" target="_blank" rel="noopener" class="flex h-12 items-center justify-center rounded-xl bg-neutral-100 font-medium">카카오맵 길찾기</a>
         <button type="button" data-act="show" class="h-12 rounded-xl bg-neutral-100 font-medium">지도에서 보기</button>
         <button type="button" data-act="delete" class="h-12 rounded-xl font-medium text-red-600">삭제</button>
       </div>
