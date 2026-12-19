@@ -290,9 +290,12 @@ function fitAll() {
 
 /* ---------- 오늘 가기 좋은 곳 ---------- */
 let myPos = null; // 내 위치 { lat, lng }. 알면 가까운 곳부터 보여 준다
+let myPosAt = 0;
 let todayScroll = 0;
+const byNear = (a, b) => metersBetween(myPos, a) - metersBetween(myPos, b);
+const nearText = (p) => `직선 ${kmText(metersBetween(myPos, p))}`;
 function todayPlaces() {
-  return places.filter(matches).sort((a, b) => (myPos ? metersBetween(myPos, a) - metersBetween(myPos, b)
+  return places.filter(matches).sort((a, b) => (myPos ? byNear(a, b)
     : Boolean(b.fav) - Boolean(a.fav) || Boolean(a.preset) - Boolean(b.preset) || a.region.localeCompare(b.region, 'ko')));
 }
 function todayCards() {
@@ -301,17 +304,29 @@ function todayCards() {
   return `<p class="mb-2 w-fit rounded-full bg-white px-3 py-1.5 text-sm font-semibold shadow-md">오늘 ${m}월 ${d}일 · 가기 좋은 곳 ${list.length}</p>
     <div data-today class="no-bar -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-2 overflow-x-auto px-4 pb-1">${list.map((p) => `
       <button type="button" data-spot="${esc(p.id)}" class="${list.length > 1 ? 'w-[86%]' : 'w-full'} shrink-0 snap-start rounded-2xl bg-white p-3 text-left shadow-lg active:bg-neutral-50">
-        <span class="flex items-center gap-3">${placeSummary({ ...p, when: '' })}</span>${p.when || myPos ? `<span class="mt-1 block break-words pl-[76px] text-sm">${[p.when && `<b class="font-semibold">${esc(p.when)}</b>`, myPos && `<span class="text-neutral-500">여기서 직선 ${kmText(metersBetween(myPos, p))}</span>`].filter(Boolean).join(' · ')}</span>` : ''}</button>`).join('')}</div>`;
+        <span class="flex items-center gap-3">${placeSummary({ ...p, when: '' })}</span>${p.when || myPos ? `<span class="mt-1 block break-words pl-[76px] text-sm">${[p.when && `<b class="font-semibold">${esc(p.when)}</b>`, myPos && `<span class="text-neutral-500">여기서 ${nearText(p)}</span>`].filter(Boolean).join(' · ')}</span>` : ''}</button>`).join('')}</div>`;
+}
+/** 새 내 위치로 순서를 다시 맞춘다. 거의 그 자리면 보던 순서를 흔들지 않는다 */
+function setMyPos([lat, lng]) {
+  const moved = !myPos || metersBetween(myPos, { lat, lng }) > 300;
+  myPosAt = Date.now();
+  if (!moved) return;
+  myPos = { lat, lng };
+  todayScroll = 0;
+  if (filter === 'today') renderCard();
+  if (currentHash === '#season') renderSeason();
+  if (currentHash === '#list' && $('#sort').value === 'near') renderList();
 }
 /** 위치를 이미 허용해 둔 휴대폰에서만 조용히 내 위치를 알아본다. 허용을 묻는 창은 띄우지 않는다 */
 async function findMe() {
   try {
-    if (myPos || (await navigator.permissions.query({ name: 'geolocation' })).state !== 'granted') return;
-    const [lat, lng] = await locate();
-    myPos = { lat, lng };
-    todayScroll = 0;
-    if (filter === 'today') renderCard();
+    if (Date.now() - myPosAt < 180000 || (await navigator.permissions.query({ name: 'geolocation' })).state !== 'granted') return;
+    setMyPos(await locate());
   } catch { /* 위치를 몰라도 그대로 쓴다 */ }
+}
+/** 가까운 순서를 직접 골랐을 때. 아직 허용하지 않았으면 휴대폰이 묻는다 */
+async function askMe() {
+  try { setMyPos(await locate()); return true; } catch (err) { toast(err.message.replace(' 지도를 탭해 주세요.', ' 잠시 뒤 다시 눌러 주세요.')); return false; }
 }
 /** 앱을 켜 둔 채 날이 바뀌면 오늘과 이번 달을 다시 맞춘다 */
 let shownDay = today();
@@ -441,13 +456,13 @@ function initMapSearch() {
 }
 
 /** 미니 카드와 목록이 함께 쓰는 요약 */
-function placeSummary(p) {
+function placeSummary(p, gap = '') {
   const c = CATS[p.category];
   const thumb = p.thumb
     ? `<img src="${esc(p.thumb)}" alt="" class="h-16 w-16 shrink-0 rounded-xl object-cover">`
     : `<span class="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-neutral-100 text-sm font-medium" style="color:${c.color}">${c.label}</span>`;
   const times = visitsOf(p).length;
-  const meta = [p.region, p.preset ? p.when : isWish(p) ? '' : prettyDate(p.date), times > 1 ? `${times}번`  : ''].filter(Boolean).map(esc).join(' · ');
+  const meta = [gap, p.region, p.preset ? p.when : isWish(p) ? '' : prettyDate(p.date), times > 1 ? `${times}번`  : ''].filter(Boolean).map(esc).join(' · ');
   return `${thumb}
     <span class="min-w-0 flex-1">
       <span class="flex items-center gap-2">
@@ -523,14 +538,15 @@ function renderList() {
   const region = $('#region').value;
   const q = $('#q').value.trim();
   const byDate = (a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt;
-  const sorter = $('#sort').value === 'rating' ? (a, b) => b.rating - a.rating || byDate(a, b) : byDate;
+  const near = $('#sort').value === 'near' && myPos;
+  const sorter = near ? byNear : $('#sort').value === 'rating' ? (a, b) => b.rating - a.rating || byDate(a, b) : byDate;
   const rows = places
     .filter(matches)
     .filter((p) => !region || p.region === region)
     .filter((p) => !q || matchesQuery(p, q))
     .sort(sorter);
   $('#list').innerHTML = rows.length
-    ? `<p class="px-4 pt-3 text-sm text-neutral-500">${rows.length}곳</p><ul class="divide-y divide-neutral-100">${rows.map((p) => `<li class="flex items-center"><a href="#detail/${esc(p.id)}" class="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 active:bg-neutral-50">${placeSummary(p)}</a>${favButton(p, 'mr-1')}</li>`).join('')}</ul>`
+    ? `<p class="px-4 pt-3 text-sm text-neutral-500">${rows.length}곳</p><ul class="divide-y divide-neutral-100">${rows.map((p) => `<li class="flex items-center"><a href="#detail/${esc(p.id)}" class="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 active:bg-neutral-50">${placeSummary(p, near ? nearText(p) : '')}</a>${favButton(p, 'mr-1')}</li>`).join('')}</ul>`
     : `<p class="px-4 py-16 text-center text-neutral-500">${places.length ? (filter === 'fav' && !places.some((p) => p.fav) ? '전체 목록에서 별을 누르면<br>주요 장소로 여기에 모여요' : '조건에 맞는 기록이 없어요') : '아직 기록한 곳이 없어요'}</p>`;
 }
 
@@ -1654,8 +1670,8 @@ async function render() {
   for (const v of ['list', 'season', 'form', 'detail', 'course', 'settings']) $(`#view-${v}`).hidden = v !== view;
   $('#view-map').inert = view !== 'map';
   renderTabs(view === 'form' ? (name === 'add' ? 'add' : '') : view === 'course' ? 'courses' : view);
-  if (view === 'list') { renderList(); $('#view-list').scrollTop = listScroll; }
-  if (view === 'season') { renderSeason(); $('#view-season').scrollTop = seasonScroll; }
+  if (view === 'list') { renderList(); $('#view-list').scrollTop = listScroll; if ($('#sort').value === 'near') findMe(); }
+  if (view === 'season') { renderSeason(); $('#view-season').scrollTop = seasonScroll; findMe(); }
   if (view === 'settings') renderSettings();
   try {
     if (view === 'course') {
@@ -1722,7 +1738,10 @@ async function start() {
   });
   $('#list').onclick = (e) => { const star = e.target.closest('[data-fav]'); if (star) toggleFav(star); };
   $('#q').oninput = refreshList;
-  $('#sort').onchange = refreshList;
+  $('#sort').onchange = async (e) => {
+    if (e.target.value === 'near' && !myPos && !await askMe()) e.target.value = 'date';
+    refreshList();
+  };
   $('#region').onchange = refreshList;
   let me;
   $('#btn-locate').onclick = async () => {
@@ -1730,9 +1749,7 @@ async function start() {
       const pos = await locate();
       me?.remove();
       me = map.dot(...pos);
-      myPos = { lat: pos[0], lng: pos[1] };
-      todayScroll = 0;
-      if (filter === 'today') renderCard();
+      setMyPos(pos);
       map.view(...pos, 15);
     } catch (err) { toast(err.message); }
   };

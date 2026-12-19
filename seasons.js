@@ -173,18 +173,18 @@ let seasonScroll = 0;
 function renderSeason() {
   const key = seasonKey;
   const isSeason = Boolean(SEASONS[key]);
-  const always = key === 'always' ? [] : places.filter((p) => isAlways(p) && !p.preset); // 기본 장소는 언제나를 눌렀을 때만
+  const always = key === 'always' ? [] : places.filter((p) => isAlways(p) && !p.preset).sort(myPos ? byNear : () => 0); // 기본 장소는 언제나를 눌렀을 때만
   const good = places.filter((p) => inSeason(p, key))
-    .sort((a, b) => Boolean(b.fav) - Boolean(a.fav) || Boolean(a.preset) - Boolean(b.preset) || a.region.localeCompare(b.region, 'ko') || a.name.localeCompare(b.name, 'ko'));
+    .sort(myPos ? byNear : (a, b) => Boolean(b.fav) - Boolean(a.fav) || Boolean(a.preset) - Boolean(b.preset) || a.region.localeCompare(b.region, 'ko') || a.name.localeCompare(b.name, 'ko'));
   const been = isSeason ? [] : places.filter((p) => !isWish(p) && visitsOf(p).some((d) => Number(d.slice(5, 7)) === Number(key)) && !inSeason(p, key))
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .sort(myPos ? byNear : (a, b) => b.date.localeCompare(a.date));
   const trips = courses.filter((c) => {
     const stops = courseStops(c);
     return stops.length && ((!isSeason && c.start && Number(c.start.slice(5, 7)) === Number(key)) || stops.filter((p) => inSeason(p, key)).length * 2 >= stops.length);
   });
   const row = (p) => `<li><a href="#detail/${esc(p.id)}" class="block py-3 active:bg-neutral-50">
     <span class="flex items-center gap-3">${placeSummary(p)}</span>
-    ${(p.when && !p.preset) || seasonText(p) ? `<span class="mt-1.5 block break-words pl-[76px] text-sm text-neutral-700">${[p.when && !p.preset && `<b class="font-semibold">${esc(p.when)}</b>`, esc(seasonText(p))].filter(Boolean).join(' · ')}</span>` : ''}</a></li>`;
+    ${myPos || (p.when && !p.preset) || seasonText(p) ? `<span class="mt-1.5 block break-words pl-[76px] text-sm text-neutral-700">${[myPos && `여기서 ${nearText(p)}`, p.when && !p.preset && `<b class="font-semibold">${esc(p.when)}</b>`, esc(seasonText(p))].filter(Boolean).join(' · ')}</span>` : ''}</a></li>`;
   const el = $('#view-season');
   el.innerHTML = `
     <div class="flex flex-col gap-6 px-4 pb-10 pt-5">
@@ -201,6 +201,8 @@ function renderSeason() {
           <button type="button" data-act="choose" class="h-11 flex-1 rounded-xl bg-neutral-900 font-medium text-white">장소 고르기</button>
           ${good.length ? '<button type="button" data-act="map" class="h-11 flex-1 rounded-xl bg-neutral-100 font-medium">지도에서 보기</button>' : ''}
         </div>
+        ${!good.length ? '' : myPos ? '<p class="mt-3 text-sm text-neutral-500">내 위치에서 가까운 순서</p>'
+          : '<button type="button" data-act="near" class="mt-2 h-11 w-full rounded-xl bg-neutral-100 font-medium disabled:opacity-40">내 위치에서 가까운 순서로</button>'}
         ${good.length ? `<ul class="mt-2 divide-y divide-neutral-100">${good.map(row).join('')}</ul>`
           : `<p class="py-6 text-center text-sm leading-relaxed text-neutral-500">장소 고르기를 눌러<br>${seasonTitle(key)}을 골라 두세요</p>`}
       </section>
@@ -217,6 +219,7 @@ function renderSeason() {
     if (!btn) return;
     if (btn.dataset.key) { seasonKey = btn.dataset.key; renderSeason(); el.scrollTop = 0; }
     if (btn.dataset.act === 'choose') chooseSeason(key);
+    if (btn.dataset.act === 'near') { btn.disabled = true; btn.textContent = '위치 찾는 중…'; askMe().then((ok) => { if (!ok && currentHash === '#season') renderSeason(); }); }
     if (btn.dataset.act === 'map') {
       setFilter(`when-${key}`);
       map.fit(good, [140, 60, 80, 60], 14);
