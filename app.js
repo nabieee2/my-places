@@ -11,7 +11,7 @@ const CATS = {
   play: { label: '체험', color: '#dc2626' },
   etc: { label: '기타', color: '#525252' },
 };
-const FILTERS = { all: '전체', mine: '내 기록', spot: '가볼 만한 곳', fav: '주요 장소', ...Object.fromEntries(Object.entries(CATS).map(([k, c]) => [k, c.label])), wish: '가고 싶은 곳', again: '또 갈 곳' };
+const FILTERS = { today: '오늘', all: '전체', mine: '내 기록', spot: '가볼 만한 곳', fav: '주요 장소', ...Object.fromEntries(Object.entries(CATS).map(([k, c]) => [k, c.label])), wish: '가고 싶은 곳', again: '또 갈 곳' };
 // 저장값은 예전 별점과 같은 1~5라서 이전 기록과 백업이 그대로 이어진다
 const RATINGS = { 5: '강력추천', 4: '추천', 3: '쏘쏘', 2: '그저그래', 1: '비추천' };
 // 카카오 JavaScript 키. 등록한 주소에서만 작동하는 공개용 키이며, 설정 화면에 넣은 키가 있으면 그것을 쓴다
@@ -31,6 +31,7 @@ const today = () => {
   const d = new Date();
   return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
 };
+const thisMonth = () => String(new Date().getMonth() + 1);
 const prettyDate = (s) => (s ? s.replaceAll('-', '.') : '');
 const isWish = (p) => p.status === 'wish';
 /** 다녀온 날들, 오래된 순서. date는 그중 가장 최근이고, 예전 기록에는 date만 있다 */
@@ -146,6 +147,7 @@ function sortImported(p) {
 }
 function matches(p) {
   if (filter === 'all') return true;
+  if (filter === 'today') return inSeason(p, thisMonth());
   if (filter === 'fav') return Boolean(p.fav);
   if (filter === 'mine') return !p.preset;
   if (filter === 'spot') return Boolean(p.preset);
@@ -251,7 +253,7 @@ function openGroup(items) {
   select(null);
   const before = map.zoom();
   if (before < 17 && items.some((p) => metersBetween(p, items[0]) > 15)) {
-    map.fit(items, [140, 60, 80, 60], 17);
+    map.fit(items, mapPadding(), 17);
     if (map.zoom() <= before) map.view(map.center().lat, map.center().lng, before + 1);
     return;
   }
@@ -279,13 +281,51 @@ function select(id) {
   }
   renderCard();
 }
+/** 지도 가장자리 여백. 오늘 카드가 아래를 덮는 만큼 비운다 */
+const mapPadding = () => [140, 60, filter === 'today' ? 210 : 80, 60];
 function fitAll() {
   const shown = places.filter(matches);
-  if (shown.length) map.fit(shown, [140, 60, 80, 60], 14);
+  if (shown.length) map.fit(shown, mapPadding(), 14);
+}
+
+/* ---------- 오늘 가기 좋은 곳 ---------- */
+let myPos = null; // 내 위치 { lat, lng }. 알면 가까운 곳부터 보여 준다
+let todayScroll = 0;
+function todayPlaces() {
+  return places.filter(matches).sort((a, b) => (myPos ? metersBetween(myPos, a) - metersBetween(myPos, b)
+    : Boolean(b.fav) - Boolean(a.fav) || Boolean(a.preset) - Boolean(b.preset) || a.region.localeCompare(b.region, 'ko')));
+}
+function todayCards() {
+  const list = todayPlaces();
+  const [, m, d] = today().split('-').map(Number);
+  return `<p class="mb-2 w-fit rounded-full bg-white px-3 py-1.5 text-sm font-semibold shadow-md">오늘 ${m}월 ${d}일 · 가기 좋은 곳 ${list.length}</p>
+    <div data-today class="no-bar -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-2 overflow-x-auto px-4 pb-1">${list.map((p) => `
+      <button type="button" data-spot="${esc(p.id)}" class="${list.length > 1 ? 'w-[86%]' : 'w-full'} shrink-0 snap-start rounded-2xl bg-white p-3 text-left shadow-lg active:bg-neutral-50">
+        <span class="flex items-center gap-3">${placeSummary({ ...p, when: '' })}</span>${p.when || myPos ? `<span class="mt-1 block break-words pl-[76px] text-sm">${[p.when && `<b class="font-semibold">${esc(p.when)}</b>`, myPos && `<span class="text-neutral-500">여기서 직선 ${kmText(metersBetween(myPos, p))}</span>`].filter(Boolean).join(' · ')}</span>` : ''}</button>`).join('')}</div>`;
+}
+/** 위치를 이미 허용해 둔 휴대폰에서만 조용히 내 위치를 알아본다. 허용을 묻는 창은 띄우지 않는다 */
+async function findMe() {
+  try {
+    if (myPos || (await navigator.permissions.query({ name: 'geolocation' })).state !== 'granted') return;
+    const [lat, lng] = await locate();
+    myPos = { lat, lng };
+    todayScroll = 0;
+    if (filter === 'today') renderCard();
+  } catch { /* 위치를 몰라도 그대로 쓴다 */ }
+}
+/** 앱을 켜 둔 채 날이 바뀌면 오늘과 이번 달을 다시 맞춘다 */
+let shownDay = today();
+function checkDay() {
+  if (shownDay === today()) return;
+  const before = String(Number(shownDay.slice(5, 7)));
+  shownDay = today();
+  if (before !== thisMonth() && seasonKey === before) { seasonKey = thisMonth(); if (currentHash === '#season') renderSeason(); }
+  if (filter === 'today') { todayScroll = 0; renderMarkers(); refreshList(); }
 }
 function renderCard() {
   const p = findPlace(selectedId);
   const box = $('#card');
+  if ($('[data-today]', box)) todayScroll = $('[data-today]', box).scrollLeft;
   if (p) {
     box.innerHTML = `<a href="#detail/${esc(p.id)}" class="flex items-center gap-3 rounded-2xl bg-white p-3 shadow-lg active:bg-neutral-50">${placeSummary(p)}</a>`;
   } else if (found) {
@@ -303,8 +343,11 @@ function renderCard() {
       <a href="#add" class="mt-3 flex h-11 items-center justify-center rounded-xl bg-neutral-900 font-medium text-white">첫 장소 기록하기</a></div>`;
   } else if (!places.some(matches)) {
     box.innerHTML = `<div class="rounded-2xl bg-white p-4 text-center shadow-lg">
-      <p class="font-medium">${filter === 'fav' ? '별을 누른 주요 장소가 없어요' : '여기에 맞는 곳이 없어요'}</p>
+      <p class="font-medium">${filter === 'fav' ? '별을 누른 주요 장소가 없어요' : filter === 'today' ? `${thisMonth()}월에 가기 좋다고 골라 둔 곳이 없어요` : '여기에 맞는 곳이 없어요'}</p>
       <button type="button" data-filter="all" class="mt-3 h-11 w-full rounded-xl bg-neutral-900 font-medium text-white">전체 보기</button></div>`;
+  } else if (filter === 'today') {
+    box.innerHTML = todayCards();
+    $('[data-today]', box).scrollLeft = todayScroll;
   } else {
     box.innerHTML = '';
   }
@@ -386,6 +429,8 @@ function initMapSearch() {
     if (btn) openHit(mapHits[btn.dataset.hit]);
   };
   $('#card').onclick = (e) => {
+    const spot = findPlace(e.target.closest('[data-spot]')?.dataset.spot);
+    if (spot) { showOnMap(spot); return; }
     const status = e.target.closest('[data-found]')?.dataset.found;
     if (!status || !found) return;
     toRecord = { r: found.r, status };
@@ -447,7 +492,7 @@ function setFilter(key) {
   renderMarkers();
   refreshList();
   const shown = places.filter(matches);
-  if (shown.length && !shown.some((p) => map.sees(p))) map.fit(shown, [140, 60, 80, 60], 14); // 화면에 하나도 없으면 있는 곳으로
+  if (shown.length && (key === 'today' || !shown.some((p) => map.sees(p)))) map.fit(shown, mapPadding(), 14); // 화면에 하나도 없으면 있는 곳으로
 }
 function renderTabs(active) {
   const tabs = [['map', '지도', 'map'], ['list', '목록', 'list'], ['season', '계절', 'season'], ['add', '추가', 'plus'], ['courses', '코스', 'course'], ['settings', '설정', 'settings']];
@@ -1299,8 +1344,8 @@ function isTwin(mine, spot) {
   return gap < (Math.min(a.length, b.length) / Math.max(a.length, b.length) >= 0.6 ? 2000 : 300);
 }
 /** 없는 기본 장소를 넣는다. 이미 기록한 곳은 건너뛴다 */
-async function addSpots() {
-  const fresh = spotPlaces().filter((s) => !findPlace(s.id) && !places.some((p) => !p.preset && isTwin(p, s)));
+async function addSpots(only = null) { // only: 이 id들만
+  const fresh = spotPlaces().filter((s) => (!only || only.has(s.id)) && !findPlace(s.id) && !places.some((p) => !p.preset && isTwin(p, s)));
   await tx('readwrite', (store) => { fresh.forEach((p) => store.put(p)); });
   await reload();
   return fresh.length;
@@ -1318,7 +1363,8 @@ async function clearSpots() {
   const list = places.filter((p) => p.preset && !inCourse(p.id));
   const kept = places.filter((p) => p.preset).length - list.length;
   if (!list.length) { toast('남은 기본 장소는 모두 코스에 담겨 있어요'); return; }
-  const ok = await ask(`기본 장소 ${list.length}곳을 지울까요?`, `내 기록은 그대로예요.${kept ? ` 코스에 담은 ${kept}곳은 남겨요.` : ''} 기본 장소는 초기화할 때만 다시 생겨요.`, [
+  const starred = list.filter((p) => p.fav).length;
+  const ok = await ask(`기본 장소 ${list.length}곳을 지울까요?`, `내 기록은 그대로예요.${starred ? ` 별을 누른 ${starred}곳도 함께 지워져요.` : ''}${kept ? ` 코스에 담은 ${kept}곳은 남겨요.` : ''} 기본 장소는 초기화할 때만 다시 생겨요.`, [
     { label: '지우기', value: true, style: 'danger' }, { label: '취소', value: null }]);
   if (!ok) return;
   try {
@@ -1526,8 +1572,9 @@ async function importBackup(file) {
 
   const mine = places.filter((p) => !p.preset).length;
   const found = [...incoming.values()].filter(({ place }) => !place.preset).length;
-  let mode = 'merge';
-  if (mine || courses.length) {
+  const spotIds = new Set(places.map((p) => p.id).filter((id) => id.startsWith('spot')));
+  let mode = 'replace'; // 새 휴대폰처럼 내 것이 없으면 백업 그대로 되살린다. 지웠던 기본 장소도 지운 채로
+  if (mine || courses.length || places.some((p) => p.updatedAt)) {
     mode = await ask(`백업에서 내 기록 ${found}곳을 찾았어요`,
       `합치기는 지금 기록에 더하고, 같은 기록은 최근에 수정한 쪽을 남겨요. 전체 교체는 지금 있는 ${mine}곳과 코스를 모두 지우고 되돌릴 수 없어요.`, [
         { label: '합치기', value: 'merge', style: 'primary' },
@@ -1558,7 +1605,7 @@ async function importBackup(file) {
     });
     protectStorage();
     await reload();
-    if (mode === 'replace' && !hasSpots) await addSpots();
+    if (mode === 'replace' && !hasSpots) await addSpots(spotIds);
     await dropTwins();
     fitAll();
     if (location.hash === '#settings') renderSettings();
@@ -1646,7 +1693,7 @@ async function onHashChange() {
 }
 
 /* ---------- 시작 ---------- */
-const KEPT_FILTERS = ['mine', 'spot', 'fav'];
+const KEPT_FILTERS = ['today', 'mine', 'spot', 'fav'];
 async function start() {
   $('#btn-locate').innerHTML = icon('locate');
   renderChips();
@@ -1668,6 +1715,7 @@ async function start() {
   document.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-filter]');
     if (!chip) return;
+    if (chip.dataset.filter === 'today') { todayScroll = 0; select(null); findMe(); }
     setFilter(chip.dataset.filter);
     prefs.set('filter', KEPT_FILTERS.includes(filter) ? filter : ''); // 내 기록이나 주요 장소만 보던 것은 다음에 열 때도 이어진다
     if (filter === 'fav' && !places.some((p) => p.fav)) toast('목록에서 별을 누르면 주요 장소가 돼요');
@@ -1682,6 +1730,9 @@ async function start() {
       const pos = await locate();
       me?.remove();
       me = map.dot(...pos);
+      myPos = { lat: pos[0], lng: pos[1] };
+      todayScroll = 0;
+      if (filter === 'today') renderCard();
       map.view(...pos, 15);
     } catch (err) { toast(err.message); }
   };
@@ -1706,6 +1757,7 @@ async function start() {
       if (!places.some(matches)) filter = 'all';
       renderChips();
       renderMarkers();
+      if (filter === 'today') findMe();
     }
     fitAll();
   } catch (err) {
@@ -1715,7 +1767,7 @@ async function start() {
     return;
   }
   addEventListener('hashchange', onHashChange);
-  addEventListener('visibilitychange', () => { if (document.hidden) keepDraft(); });
+  addEventListener('visibilitychange', () => { if (document.hidden) keepDraft(); else checkDay(); });
   currentHash = location.hash || '#map';
   trail = [currentHash];
   [pendingDraft = null] = await loadPhotos([DRAFT_ID]).catch(() => []);
