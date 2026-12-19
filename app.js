@@ -474,7 +474,9 @@ async function renderDetail(id, isCurrent) {
     if (act === 'back') goBack();
     if (act === 'show') showOnMap(p);
     if (act === 'delete') {
-      const ok = await ask('이 기록을 삭제할까요?', `'${p.name}'의 내용과 사진이 지워지고 되돌릴 수 없어요.`, [
+      const used = coursesWithout(p.id);
+      const note = used.length ? ` 코스 '${used[0].name || '이름 없는 코스'}'${used.length > 1 ? ` 외 ${used.length - 1}개` : ''}에서도 빠져요.` : '';
+      const ok = await ask('이 기록을 삭제할까요?', `'${p.name}'의 내용과 사진이 지워지고 되돌릴 수 없어요.${note}`, [
         { label: '삭제', value: true, style: 'danger' }, { label: '취소', value: null }]);
       if (!ok) return;
       try {
@@ -503,6 +505,49 @@ let draft = null; // { base, lat, lng, status, category, rating, photos, dirty, 
 let pickMap;
 let pickMarker;
 
+/* 쓰던 글 보관: 앱이 꺼져도 이어 쓸 수 있게 photos 저장소의 'draft' 한 칸에 넣어 둔다 */
+const DRAFT_ID = 'draft';
+const DRAFT_FIELDS = ['name', 'region', 'date', 'summary', 'memo'];
+let pendingDraft = null; // 지난번에 쓰다 만 글
+let draftTimer;
+function touch() {
+  draft.dirty = true;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(keepDraft, 500);
+}
+function keepDraft() {
+  clearTimeout(draftTimer);
+  const form = $('#view-form form');
+  if (!draft?.dirty || !form) return;
+  const { lat, lng, approx, status, category, pickedCat, rating, base } = draft;
+  const el = form.elements;
+  const record = {
+    id: DRAFT_ID, hash: currentHash, baseAt: base?.updatedAt ?? null,
+    state: { lat, lng, approx, status, category, pickedCat, rating },
+    fields: Object.fromEntries(DRAFT_FIELDS.map((k) => [k, el[k].value])),
+    auto: { name: el.name.dataset.auto, region: el.region.dataset.auto },
+    revisit: el.revisit.checked,
+    photos: draft.photos.map(({ id, blob }) => ({ id, blob })),
+  };
+  draft.kept = true;
+  pendingDraft = null;
+  tx('readwrite', (_, store) => { store.put(record); }).catch(console.error);
+}
+function dropDraft() {
+  clearTimeout(draftTimer);
+  pendingDraft = null;
+  tx('readwrite', (_, store) => { store.delete(DRAFT_ID); }).catch(console.error);
+}
+/** 앱을 켰을 때 쓰다 만 글이 있으면 이어 쓸지 묻는다. 그 화면에서 새로고침한 것이면 묻지 않고 잇는다 */
+async function offerDraft() {
+  if (!pendingDraft || pendingDraft.hash === currentHash) return;
+  const name = pendingDraft.fields.name.trim();
+  const go = await ask('쓰던 기록이 있어요', `${name ? `'${name}' 기록을` : '기록을'} 저장하지 않고 앱이 닫혔어요. 이어서 쓸까요?`, [
+    { label: '이어서 쓰기', value: 'go', style: 'primary' }, { label: '지우기', value: 'drop' }]);
+  if (go === 'go' && pendingDraft) location.hash = pendingDraft.hash;
+  if (go === 'drop') dropDraft();
+}
+
 const segment = (name, options, value, cols = options.length) => `
   <div class="grid gap-2" style="grid-template-columns:repeat(${cols},minmax(0,1fr))" role="radiogroup">
     ${options.map(([v, label]) => `<label class="cursor-pointer">
@@ -520,6 +565,8 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
   if (!isCurrent()) return;
   const chosen = base || course ? null : toRecord; // 지도 검색에서 고른 곳
   toRecord = null;
+  let saved = !chosen && pendingDraft?.hash === currentHash ? pendingDraft : null;
+  if (saved && saved.baseAt !== (base?.updatedAt ?? null)) { dropDraft(); saved = null; } // 그 사이 기록이 바뀌었으면 옛 글로 덮지 않는다
 
   draft = {
     base,
@@ -530,9 +577,11 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     status: markVisited ? 'visited' : base?.status ?? chosen?.status ?? (course?.status === 'plan' ? 'wish' : 'visited'),
     category: base?.category ?? (CATS[filter] ? filter : 'travel'),
     rating: base?.rating ?? 0,
-    photos: photos.map((p) => ({ id: p.id, blob: p.blob, url: photoUrl(p.blob) })),
-    dirty: false,
+    photos: (saved?.photos ?? photos).map((p) => ({ id: p.id, blob: p.blob, url: photoUrl(p.blob) })),
+    dirty: Boolean(saved),
+    kept: Boolean(saved),
     busy: false,
+    ...saved?.state,
   };
   const regions = [...new Set([...places].sort((a, b) => b.updatedAt - a.updatedAt).map((p) => p.region).filter(Boolean))].slice(0, 8);
 
@@ -590,18 +639,26 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
       </div>
     </form>`;
 
+  const form = $('form', el);
+  if (base) form.region.dataset.auto = base.region; // 손대지 않은 지역은 위치를 옮기면 따라 바뀐다
+  if (saved) {
+    DRAFT_FIELDS.forEach((k) => { form.elements[k].value = saved.fields[k]; });
+    for (const k of ['name', 'region']) if (saved.auto[k] !== undefined) form.elements[k].dataset.auto = saved.auto[k];
+    form.revisit.checked = saved.revisit;
+    pendingDraft = null;
+    toast('쓰던 내용을 이어서 열었어요');
+  }
   initPickMap();
   renderStatus();
   renderRating();
   renderDraftPhotos();
 
-  const form = $('form', el);
   form.onsubmit = (e) => {
     e.preventDefault();
     // 휴대폰 키보드의 검색/엔터 키도 폼 제출로 들어온다 (한글 조합 중에도 안정적)
     if (document.activeElement?.id === 'place-q') searchPlace(); else saveForm(form);
   };
-  form.oninput = (e) => { if (e.target.id !== 'place-q') draft.dirty = true; };
+  form.oninput = (e) => { if (e.target.id !== 'place-q') touch(); };
   form.onchange = (e) => {
     if (e.target.name === 'status') { draft.status = e.target.value; renderStatus(); }
     if (e.target.name === 'category') { draft.category = e.target.value; draft.pickedCat = true; drawPick(); }
@@ -615,16 +672,18 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     if (act === 'search') searchPlace();
     if (act === 'here') useCurrentLocation(btn);
     if (act === 'cancel') goBack();
-    if (region) { form.region.value = region; draft.dirty = true; }
+    if (region) { form.region.value = region; touch(); }
     if (star) { draft.rating = draft.rating === Number(star) ? 0 : Number(star); // 같은 평점을 다시 누르면 지움
-      draft.dirty = true; renderRating(); }
-    if (remove) { draft.photos = draft.photos.filter((p) => p.id !== remove); draft.dirty = true; renderDraftPhotos(); }
+      touch(); renderRating(); }
+    if (remove) { draft.photos = draft.photos.filter((p) => p.id !== remove); touch(); renderDraftPhotos(); }
     if (result) pickResult(searchResults[result], form);
   };
   if (chosen) pickResult(chosen.r, form);
 }
 function closeForm() {
   if (!draft) return;
+  clearTimeout(draftTimer);
+  if (draft.kept) dropDraft(); // 저장했거나 나가기로 한 글
   pickMap?.remove();
   pickMap = pickMarker = null;
   draft = null;
@@ -635,14 +694,14 @@ function initPickMap() {
   const has = draft.lat !== null;
   const at = has ? draft : map.center();
   pickMap = createMap('pick-map', at.lat, at.lng, has ? 16 : map.zoom());
-  pickMap.onTap((lat, lng) => setPos(lat, lng));
+  pickMap.onTap((lat, lng) => { setPos(lat, lng); lookupRegion(lat, lng); });
   drawPick();
 }
 function setPos(lat, lng, zoom, approx = false) {
   draft.approx = approx;
   draft.lat = lat;
   draft.lng = lng;
-  draft.dirty = true;
+  touch();
   if (zoom) pickMap.view(lat, lng, zoom);
   drawPick();
 }
@@ -661,7 +720,7 @@ async function useCurrentLocation(btn) {
   btn.disabled = true;
   try {
     const [lat, lng] = await locate();
-    if (draft === d) setPos(lat, lng, 17);
+    if (draft === d) { setPos(lat, lng, 17); lookupRegion(lat, lng); }
   } catch (err) { toast(err.message); }
   btn.disabled = false;
 }
@@ -686,6 +745,13 @@ async function geocode(q) {
   return res.json();
 }
 const shortRegion = (s) => s.replace(/(특별자치시|특별자치도|통합특별시|특별시|광역시|시|군)$/, '');
+
+/** 직접 쓴 지역을 같은 이름으로 모은다. "여수시", "전남 여수시" → 여수 */
+function tidyRegion(s) {
+  const text = s.trim().replace(/^#/, '').replace(/\s+/g, ' ');
+  const last = text.split(' ').at(-1);
+  return last.length > 2 && /[시군]$/.test(last) ? shortRegion(last) || text : text;
+}
 
 /** OpenStreetMap 검색. 없으면 뒤에서부터 한 단어씩 줄여 근처라도 찾는다 (최대 3번) */
 async function searchOsm(q, isCurrent) {
@@ -816,9 +882,26 @@ function pickResult(r, form) {
   }
   setPos(r.lat, r.lng, r.approx ? 16 : 17, r.approx);
   autoFill(form.elements.name, r.fill, 60);
-  autoFill(form.elements.region, r.region, 20);
+  fillRegion(r.region);
   $('#place-results').innerHTML = '';
-}/** 비어 있거나 지난 검색이 채운 값만 바꾼다. 직접 쓴 글은 그대로 둔다 */
+}
+/** 수정할 때 3km 안에서 옮긴 것은 자리만 맞춘 것이므로 쓰던 지역을 둔다 */
+function fillRegion(region) {
+  const { base } = draft;
+  const value = base?.region && metersBetween(base, draft) < 3000 ? base.region : region;
+  if (value || !base) autoFill($('#view-form [name=region]'), value, 20);
+}
+/** 지도에서 찍은 곳의 지역. 카카오가 없거나 못 찾으면 그대로 둔다 */
+async function lookupRegion(lat, lng) {
+  const services = window.kakao?.maps?.services;
+  const d = draft;
+  if (!services) return;
+  try {
+    const rows = await kakaoCall(services, (cb) => new services.Geocoder().coord2RegionCode(lng, lat, cb));
+    if (rows.length && draft === d && d.lat === lat && d.lng === lng) { fillRegion(kakaoRegion(rows[0].address_name)); touch(); }
+  } catch (err) { console.error(err); }
+}
+/** 비어 있거나 지난 검색이 채운 값만 바꾼다. 직접 쓴 글은 그대로 둔다 */
 function autoFill(input, value, max) {
   if (input.value.trim() && input.value !== input.dataset.auto) return;
   input.value = input.dataset.auto = value.slice(0, max);
@@ -880,6 +963,7 @@ async function addPhotos(files) {
   if (draft !== d) return;
   d.busy = false;
   renderDraftPhotos();
+  touch();
 }
 const toDataURL = (blob) => new Promise((resolve, reject) => {
   const r = new FileReader();
@@ -915,7 +999,7 @@ async function saveForm(form) {
       name,
       category: d.category,
       status: d.status,
-      region: form.region.value.trim().replace(/^#/, ''),
+      region: tidyRegion(form.region.value),
       date: visited ? form.date.value : '',
       rating: visited ? d.rating : 0,
       revisit: visited && form.revisit.checked,
@@ -935,11 +1019,12 @@ async function saveForm(form) {
     await tx('readwrite', (store, photos, courseStore) => {
       store.put(place);
       if (course) courseStore.put(course);
+      photos.delete(DRAFT_ID);
       old.filter((id) => !place.photos.includes(id)).forEach((id) => photos.delete(id));
       d.photos.filter((p) => !old.includes(p.id)).forEach((p) => photos.put({ id: p.id, blob: p.blob }));
     });
     d.dirty = false;
-    navigator.storage?.persist?.().catch(() => {});
+    protectStorage();
     await reload();
     toast(course ? '코스에 담았어요' : '저장했어요');
     if (course) location.replace(`#course-edit/${course.id}`); else showOnMap(place, true);
@@ -951,6 +1036,23 @@ async function saveForm(form) {
 }
 
 /* ---------- 설정 / 백업 ---------- */
+/** 공간이 부족해도 이 앱의 기록은 지우지 말아 달라고 브라우저에 요청한다 */
+function protectStorage() { navigator.storage?.persist?.().catch(() => {}); }
+
+const DAY = 86400000;
+/** 백업하지 않은 변경이 2주 넘게 쌓였으면 알린다. 미루면 일주일 뒤에 다시 */
+async function remindBackup() {
+  const last = Number(prefs.get('lastBackup', 0));
+  const waiting = [...places, ...courses].filter((x) => x.updatedAt > last);
+  const oldest = waiting.reduce((min, x) => Math.min(min, x.updatedAt), Infinity);
+  if (Date.now() - oldest < 14 * DAY || Date.now() - Number(prefs.get('remindedAt', 0)) < 7 * DAY) return;
+  prefs.set('remindedAt', Date.now());
+  const ok = await ask('백업할 때가 됐어요', `${last ? '지난 백업 뒤에 바뀐' : '아직 백업하지 않은'} 기록이 있어요. 기록은 이 기기에만 있어서, 기기를 잃어버리면 되찾을 수 없어요.`, [
+    { label: '지금 백업하기', value: true, style: 'primary' }, { label: '나중에', value: null }]);
+  if (!ok) return;
+  try { await exportBackup(); } catch (err) { console.error(err); toast('백업 파일을 만들지 못했어요'); }
+}
+
 function renderSettings() {
   const visited = places.filter((p) => !isWish(p));
   const last = Number(prefs.get('lastBackup', 0));
@@ -1088,7 +1190,7 @@ function cleanPlace(r) {
     name,
     category: r.category,
     status: wish ? 'wish' : 'visited',
-    region: str(r.region, 20),
+    region: tidyRegion(str(r.region, 20)),
     date: !wish && /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : '',
     rating: wish ? 0 : Math.min(5, Math.max(0, Math.round(r.rating) || 0)),
     revisit: !wish && r.revisit === true,
@@ -1162,6 +1264,7 @@ async function importBackup(file) {
         count++;
       }
     });
+    protectStorage();
     await reload();
     fitAll();
     if (location.hash === '#settings') renderSettings();
@@ -1258,12 +1361,12 @@ async function start() {
       map.view(...pos, 15);
     } catch (err) { toast(err.message); }
   };
-  addEventListener('beforeunload', (e) => { if (draft?.dirty) e.preventDefault(); });
 
   try {
     db = await openDB();
     await reload();
-    const moved = places.filter((p) => sortImported(p) !== p.category).map((p) => ({ ...p, category: sortImported(p) }));
+    const moved = places.map((p) => ({ ...p, category: sortImported(p), region: tidyRegion(p.region) }))
+      .filter((p, i) => p.category !== places[i].category || p.region !== places[i].region);
     if (moved.length) {
       await tx('readwrite', (store) => { moved.forEach((p) => store.put(p)); });
       await reload();
@@ -1276,8 +1379,12 @@ async function start() {
     return;
   }
   addEventListener('hashchange', onHashChange);
+  addEventListener('visibilitychange', () => { if (document.hidden) keepDraft(); });
   currentHash = location.hash || '#map';
+  [pendingDraft = null] = await loadPhotos([DRAFT_ID]).catch(() => []);
   render();
+  if (places.length) protectStorage();
+  if (pendingDraft) offerDraft(); else if (currentHash === '#map') remindBackup();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
 }
 start().catch(async (err) => {
