@@ -1,0 +1,904 @@
+'use strict';
+
+/* ---------- 상수 ---------- */
+const CATS = {
+  travel: { label: '여행지', color: '#2563eb', text: 'text-travel' },
+  food: { label: '맛집', color: '#f97316', text: 'text-food' },
+  cafe: { label: '카페', color: '#16a34a', text: 'text-cafe' },
+};
+const FILTERS = { all: '전체', travel: '여행지', food: '맛집', cafe: '카페', again: '찜/재방문' };
+// CARTO Positron은 API 키가 필요해져서, 같은 OSM 타일을 CSS로 연하게 만든 모양을 대신 제공한다
+const TILES = {
+  osm: { label: '기본', className: '' },
+  soft: { label: '연한 지도', className: 'soft-tiles' },
+};
+const KOREA = { center: [36.2, 127.9], zoom: 7 };
+const MAX_PHOTOS = 5;
+const PHOTO_SIZE = 1280;
+const BACKUP_APP = 'my-places';
+const IMAGE_DATA = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/* ---------- 도우미 ---------- */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+const today = () => {
+  const d = new Date();
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+};
+const prettyDate = (s) => (s ? s.replaceAll('-', '.') : '');
+const isWish = (p) => p.status === 'wish';
+
+const ICON_PATHS = {
+  map: '<path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4Zm0 0v13.5m6-11V20"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  settings: '<path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/>',
+  locate: '<circle cx="12" cy="12" r="6"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>',
+  back: '<path d="m15 5-7 7 7 7"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4V8Z"/><circle cx="12" cy="13" r="3.5"/>',
+};
+const icon = (name, cls = 'h-6 w-6') =>
+  `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
+const stars = (n) =>
+  `<span class="whitespace-nowrap text-amber-500" role="img" aria-label="평점 ${n}점">${'★'.repeat(n)}<span class="text-neutral-200">${'★'.repeat(5 - n)}</span></span>`;
+
+let toastTimer;
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.style.opacity = 1;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.opacity = 0; }, 3000);
+}
+
+/** 버튼을 고르면 value, 닫으면 null */
+function ask(title, body, buttons) {
+  const dlg = $('#dialog');
+  const styles = {
+    primary: 'bg-neutral-900 text-white',
+    danger: 'bg-red-600 text-white',
+    plain: 'bg-neutral-100 text-neutral-900',
+  };
+  dlg.innerHTML = `
+    <h2 id="dialog-title" class="text-lg font-semibold">${esc(title)}</h2>
+    <p class="mt-2 text-sm leading-relaxed text-neutral-600">${esc(body)}</p>
+    <div class="mt-5 flex flex-col gap-2">
+      ${buttons.map((b, i) => `<button type="button" data-i="${i}" class="h-11 rounded-xl font-medium ${styles[b.style || 'plain']}">${esc(b.label)}</button>`).join('')}
+    </div>`;
+  return new Promise((resolve) => {
+    dlg.onclick = (e) => {
+      const btn = e.target.closest('[data-i]');
+      if (btn) { dlg.close(); resolve(buttons[btn.dataset.i].value); }
+    };
+    dlg.oncancel = () => resolve(null); // Esc, 휴대폰 뒤로 가기
+    dlg.showModal();
+  });
+}
+
+const prefs = {
+  get: (k, fallback) => { try { return localStorage.getItem(k) ?? fallback; } catch { return fallback; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* 저장 불가 환경은 기본값 사용 */ } },
+};
+
+/* ---------- IndexedDB ---------- */
+let db;
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('my-places', 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore('places', { keyPath: 'id' });
+      req.result.createObjectStore('photos', { keyPath: 'id' }); // { id, blob }
+    };
+    req.onsuccess = () => {
+      req.result.onversionchange = () => req.result.close();
+      resolve(req.result);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+/** 트랜잭션 하나로 묶어 실행. 일부만 저장되는 일이 없다. */
+function tx(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(['places', 'photos'], mode);
+    const out = fn(t.objectStore('places'), t.objectStore('photos'));
+    t.oncomplete = () => resolve(out instanceof IDBRequest ? out.result : out);
+    t.onabort = () => reject(t.error);
+  });
+}
+async function loadPhotos(ids) {
+  const reqs = await tx('readonly', (_, photos) => ids.map((id) => photos.get(id)));
+  return reqs.map((r) => r.result).filter(Boolean);
+}
+function saveError(err) {
+  console.error(err);
+  toast(err?.name === 'QuotaExceededError' ? '저장 공간이 부족해요. 사진을 줄여 주세요.' : '저장하지 못했어요. 다시 시도해 주세요.');
+}
+
+/* ---------- 상태 ---------- */
+let places = [];
+let filter = 'all';
+let selectedId = null;
+const findPlace = (id) => places.find((p) => p.id === id);
+const matches = (p) =>
+  filter === 'all' || (filter === 'again' ? isWish(p) || p.revisit : p.category === filter);
+
+async function reload() {
+  places = await tx('readonly', (store) => store.getAll());
+  renderMarkers();
+}
+
+/* ---------- 지도 ---------- */
+let map;
+let tileLayer;
+const markers = new Map();
+
+function makeTiles() {
+  const t = TILES[prefs.get('tiles', 'osm')] || TILES.osm;
+  // crossOrigin: 서비스 워커가 타일을 용량 낭비 없이 캐시하려면 CORS 응답이어야 한다
+  return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    maxZoom: 19,
+    crossOrigin: true,
+    className: t.className,
+  });
+}
+function pinIcon(category, wish, selected) {
+  const inner = wish
+    ? '<path d="M16 22s-6-3.6-6-7.6c0-3.6 4.6-4.4 6-1.4 1.4-3 6-2.200 6 1.4 0 4-6 7.600-6 7.600Z" fill="#fff"/>'
+    : '<circle cx="16" cy="15.500" r="5" fill="#fff"/>';
+  return L.divIcon({
+    className: `pin${wish ? ' wish' : ''}${selected ? ' selected' : ''}`,
+    html: `<svg width="32" height="40" viewBox="0 0 32 40"><path d="M16 39C10 31 2 24 2 15.500a14 14 0 0 1 28 0C30 24 22 31 16 39Z" fill="${CATS[category].color}" stroke="#fff" stroke-width="2"/>${inner}</svg>`,
+    iconSize: [32, 40],
+    iconAnchor: [16, 39],
+  });
+}
+/** 화면 크기가 바뀌면 지도가 탭 위치를 정확히 계산하도록 알려 준다 */
+function watchSize(m) {
+  const ro = new ResizeObserver(() => m.invalidateSize({ animate: false }));
+  ro.observe(m.getContainer());
+  m.on('unload', () => ro.disconnect());
+}
+function initMap() {
+  map = L.map('map', { zoomControl: false }).setView(KOREA.center, KOREA.zoom);
+  watchSize(map);
+  map.attributionControl.setPrefix(false);
+  tileLayer = makeTiles().addTo(map);
+  map.on('click', () => select(null));
+}
+function renderMarkers() {
+  markers.forEach((m) => m.remove());
+  markers.clear();
+  for (const p of places.filter(matches)) {
+    const m = L.marker([p.lat, p.lng], { icon: pinIcon(p.category, isWish(p), p.id === selectedId), title: p.name })
+      .on('click', () => select(p.id))
+      .addTo(map);
+    markers.set(p.id, m);
+  }
+  if (!markers.has(selectedId)) selectedId = null;
+  renderCard();
+}
+function select(id) {
+  const prev = selectedId;
+  selectedId = id;
+  for (const key of [prev, id]) {
+    const p = findPlace(key);
+    if (p && markers.has(key)) markers.get(key).setIcon(pinIcon(p.category, isWish(p), key === id));
+  }
+  renderCard();
+}
+function fitAll() {
+  if (places.length) map.fitBounds(L.latLngBounds(places.map((p) => [p.lat, p.lng])), { padding: [60, 80], maxZoom: 14, animate: false });
+}
+function renderCard() {
+  const p = findPlace(selectedId);
+  const box = $('#card');
+  if (p) {
+    box.innerHTML = `<a href="#detail/${esc(p.id)}" class="flex items-center gap-3 rounded-2xl bg-white p-3 shadow-lg active:bg-neutral-50">${placeSummary(p)}</a>`;
+  } else if (!places.length) {
+    box.innerHTML = `<div class="rounded-2xl bg-white p-5 text-center shadow-lg">
+      <p class="font-medium">아직 기록한 곳이 없어요</p>
+      <a href="#add" class="mt-3 flex h-11 items-center justify-center rounded-xl bg-neutral-900 font-medium text-white">첫 장소 기록하기</a></div>`;
+  } else {
+    box.innerHTML = '';
+  }
+}
+/** 미니 카드와 목록이 함께 쓰는 요약 */
+function placeSummary(p) {
+  const c = CATS[p.category];
+  const thumb = p.thumb
+    ? `<img src="${esc(p.thumb)}" alt="" class="h-16 w-16 shrink-0 rounded-xl object-cover">`
+    : `<span class="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-neutral-100 text-sm font-medium ${c.text}">${c.label}</span>`;
+  const meta = [p.region, isWish(p) ? '' : prettyDate(p.date)].filter(Boolean).map(esc).join(' · ');
+  return `${thumb}
+    <span class="min-w-0 flex-1">
+      <span class="flex items-center gap-2">
+        <span class="h-2 w-2 shrink-0 rounded-full" style="background:${c.color}"></span>
+        <span class="truncate font-semibold">${esc(p.name)}</span>
+      </span>
+      <span class="mt-0.5 flex items-center gap-2 text-sm text-neutral-500">
+        ${isWish(p) ? '<span class="font-medium text-neutral-700">가고 싶은 곳</span>' : stars(p.rating)}
+        <span class="truncate">${meta}</span>
+      </span>
+      ${p.summary ? `<span class="mt-0.5 block truncate text-sm text-neutral-600">${esc(p.summary)}</span>` : ''}
+    </span>`;
+}
+function locate() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('이 브라우저는 위치 기능을 지원하지 않아요.'));
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve([pos.coords.latitude, pos.coords.longitude]),
+      (err) => reject(new Error(err.code === 1 ? '위치 권한이 꺼져 있어요. 브라우저 설정에서 허용해 주세요.' : '현재 위치를 찾지 못했어요. 지도를 탭해 주세요.')),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
+    );
+  });
+}
+
+/* ---------- 필터 칩 / 탭 ---------- */
+function renderChips() {
+  const html = Object.entries(FILTERS).map(([key, label]) => `
+    <button type="button" data-filter="${key}" aria-pressed="${filter === key}"
+      class="flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-sm font-medium shadow-sm ring-1 ${filter === key ? 'bg-neutral-900 text-white ring-neutral-900' : 'bg-white text-neutral-700 ring-neutral-200'}">
+      ${CATS[key] ? `<span class="h-2 w-2 rounded-full" style="background:${CATS[key].color}"></span>` : ''}${label}</button>`).join('');
+  $$('[data-chips]').forEach((el) => {
+    const x = el.scrollLeft;
+    el.innerHTML = html;
+    el.scrollLeft = x;
+  });
+}
+function setFilter(key) {
+  filter = key;
+  renderChips();
+  renderMarkers();
+  renderList();
+}
+function renderTabs(active) {
+  const tabs = [['map', '지도', 'map'], ['list', '목록', 'list'], ['add', '기록 추가', 'plus'], ['settings', '설정', 'settings']];
+  $('#tabs').innerHTML = tabs.map(([id, label, ic]) => `
+    <a href="#${id}" ${active === id ? 'aria-current="page"' : ''}
+       class="flex h-16 flex-col items-center justify-center gap-1 text-xs ${active === id ? 'font-semibold text-neutral-900' : 'text-neutral-500'}">${icon(ic)}${label}</a>`).join('');
+}
+
+/* ---------- 목록 ---------- */
+function renderList() {
+  const q = $('#q').value.trim().toLowerCase();
+  const byDate = (a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt;
+  const sorter = $('#sort').value === 'rating' ? (a, b) => b.rating - a.rating || byDate(a, b) : byDate;
+  const rows = places
+    .filter(matches)
+    .filter((p) => !q || [p.name, p.region, p.summary, p.memo].join('\n').toLowerCase().includes(q))
+    .sort(sorter);
+  $('#list').innerHTML = rows.length
+    ? `<ul class="divide-y divide-neutral-100">${rows.map((p) => `<li><a href="#detail/${esc(p.id)}" class="flex items-center gap-3 px-4 py-3 active:bg-neutral-50">${placeSummary(p)}</a></li>`).join('')}</ul>`
+    : `<p class="px-4 py-16 text-center text-neutral-500">${places.length ? '조건에 맞는 기록이 없어요' : '아직 기록한 곳이 없어요'}</p>`;
+}
+
+/* ---------- 상세 ---------- */
+let viewUrls = []; // 화면을 떠날 때 해제할 사진 URL
+const photoUrl = (blob) => { const u = URL.createObjectURL(blob); viewUrls.push(u); return u; };
+
+async function renderDetail(id, isCurrent) {
+  const p = findPlace(id);
+  if (!p) { location.replace('#list'); return; }
+  const photos = await loadPhotos(p.photos);
+  if (!isCurrent()) return;
+  const c = CATS[p.category];
+  const el = $('#view-detail');
+  el.innerHTML = `
+    <header class="sticky top-0 z-10 flex h-14 items-center justify-between bg-white px-2">
+      <button type="button" data-act="back" aria-label="뒤로" class="flex h-11 w-11 items-center justify-center">${icon('back')}</button>
+      <a href="#edit/${esc(p.id)}" class="flex h-11 items-center px-3 font-medium">수정</a>
+    </header>
+    ${photos.length ? `<div class="no-bar flex snap-x snap-mandatory gap-2 overflow-x-auto px-4">
+      ${photos.map((ph, i) => `<img src="${photoUrl(ph.blob)}" alt="${esc(p.name)} 사진 ${i + 1}" class="aspect-[4/3] snap-center rounded-2xl bg-neutral-100 object-contain ${photos.length > 1 ? 'w-[88%] shrink-0' : 'w-full'}">`).join('')}</div>` : ''}
+    <div class="px-4 pb-10 pt-5">
+      <p class="text-sm font-medium ${c.text}">${c.label}${p.region ? ` <span class="text-neutral-500">· ${esc(p.region)}</span>` : ''}</p>
+      <h1 class="mt-1 break-words text-2xl font-bold">${esc(p.name)}</h1>
+      ${isWish(p)
+        ? '<p class="mt-2 text-neutral-600">아직 안 가본, 가고 싶은 곳</p>'
+        : `<p class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"><span class="text-xl">${stars(p.rating)}</span><span class="text-sm text-neutral-500">${prettyDate(p.date)} 방문</span></p>
+           ${p.revisit ? '<p class="mt-2 text-sm font-medium text-neutral-700">또 가고 싶어요</p>' : ''}`}
+      ${p.summary ? `<p class="mt-5 break-words text-lg leading-relaxed">${esc(p.summary)}</p>` : ''}
+      ${p.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(p.memo)}</p>` : ''}
+      <div class="mt-8 flex flex-col gap-2">
+        ${isWish(p) ? `<a href="#visit/${esc(p.id)}" class="flex h-12 items-center justify-center rounded-xl bg-neutral-900 font-medium text-white">다녀왔어요</a>` : ''}
+        <button type="button" data-act="show" class="h-12 rounded-xl bg-neutral-100 font-medium">지도에서 보기</button>
+        <button type="button" data-act="delete" class="h-12 rounded-xl font-medium text-red-600">삭제</button>
+      </div>
+    </div>`;
+  el.onclick = async (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'back') goBack();
+    if (act === 'show') showOnMap(p);
+    if (act === 'delete') {
+      const ok = await ask('이 기록을 삭제할까요?', `'${p.name}'의 내용과 사진이 지워지고 되돌릴 수 없어요.`, [
+        { label: '삭제', value: true, style: 'danger' }, { label: '취소', value: null }]);
+      if (!ok) return;
+      try {
+        await tx('readwrite', (store, ph) => { store.delete(p.id); p.photos.forEach((x) => ph.delete(x)); });
+        await reload();
+        toast('삭제했어요');
+        goBack();
+      } catch (err) { saveError(err); }
+    }
+  };
+}
+function showOnMap(p) {
+  if (!matches(p)) setFilter('all');
+  select(p.id);
+  map.setView([p.lat, p.lng], Math.max(map.getZoom(), 15), { animate: false });
+  location.hash = '#map';
+}
+
+/* ---------- 추가 / 수정 ---------- */
+let draft = null; // { base, lat, lng, status, category, rating, photos, dirty, busy }
+let pickMap;
+let pickMarker;
+
+const segment = (name, options, value) => `
+  <div class="grid gap-2" style="grid-template-columns:repeat(${options.length},minmax(0,1fr))" role="radiogroup">
+    ${options.map(([v, label]) => `<label class="cursor-pointer">
+      <input type="radio" name="${name}" value="${v}" ${v === value ? 'checked' : ''} class="peer sr-only">
+      <span class="flex h-11 items-center justify-center rounded-xl bg-neutral-100 text-sm font-medium text-neutral-600 peer-checked:bg-neutral-900 peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-neutral-400">${label}</span>
+    </label>`).join('')}
+  </div>`;
+const inputCls = 'w-full rounded-xl bg-neutral-100 px-4 text-base outline-none focus:ring-2 focus:ring-neutral-900';
+
+async function renderForm(id, markVisited, isCurrent) {
+  const base = id ? findPlace(id) : null;
+  if (id && !base) { location.replace('#list'); return; }
+  const photos = base ? await loadPhotos(base.photos) : [];
+  if (!isCurrent()) return;
+
+  draft = {
+    base,
+    lat: base?.lat ?? null,
+    lng: base?.lng ?? null,
+    status: markVisited ? 'visited' : base?.status ?? 'visited',
+    category: base?.category ?? (CATS[filter] ? filter : 'travel'),
+    rating: base?.rating ?? 0,
+    photos: photos.map((p) => ({ id: p.id, blob: p.blob, url: photoUrl(p.blob) })),
+    dirty: false,
+    busy: false,
+  };
+  const regions = [...new Set([...places].sort((a, b) => b.updatedAt - a.updatedAt).map((p) => p.region).filter(Boolean))].slice(0, 8);
+
+  const el = $('#view-form');
+  el.scrollTop = 0;
+  el.innerHTML = `
+    <form novalidate class="flex flex-col gap-6 px-4 pb-8 pt-5">
+      <h1 class="text-xl font-bold">${base ? '기록 수정' : '기록 추가'}</h1>
+
+      <div class="flex flex-col gap-2">
+        <div class="flex gap-2">
+          <input id="place-q" type="search" enterkeyhint="search" placeholder="가게 이름이나 주소로 찾기" aria-label="위치 검색" class="h-11 min-w-0 flex-1 ${inputCls}">
+          <button type="button" data-act="search" class="h-11 shrink-0 rounded-xl bg-neutral-100 px-4 font-medium">검색</button>
+        </div>
+        <div id="place-results"></div>
+        <div class="relative">
+          <div id="pick-map" class="overflow-hidden rounded-2xl"></div>
+          <button type="button" data-act="here" class="absolute right-3 top-3 flex h-10 items-center gap-1.5 rounded-full bg-white px-3 text-sm font-medium shadow-md">${icon('locate', 'h-4 w-4')}현재 위치</button>
+        </div>
+        <p id="pos-hint" class="text-sm text-neutral-500"></p>
+      </div>
+
+      ${segment('status', [['visited', '다녀온 곳'], ['wish', '가고 싶은 곳']], draft.status)}
+
+      <label class="flex flex-col gap-2"><span class="text-sm font-medium">장소명</span>
+        <input name="name" maxlength="60" autocomplete="off" value="${esc(base?.name)}" class="h-12 ${inputCls}"></label>
+
+      <div class="flex flex-col gap-2"><span class="text-sm font-medium">카테고리</span>
+        ${segment('category', Object.entries(CATS).map(([k, c]) => [k, c.label]), draft.category)}</div>
+
+      <div class="flex flex-col gap-2">
+        <label class="flex flex-col gap-2"><span class="text-sm font-medium">지역</span>
+          <input name="region" maxlength="20" autocomplete="off" placeholder="예: 여수, 부산" value="${esc(base?.region)}" class="h-12 ${inputCls}"></label>
+        ${regions.length ? `<div class="no-bar flex gap-2 overflow-x-auto">${regions.map((r) => `<button type="button" data-region="${esc(r)}" class="h-9 shrink-0 rounded-full px-3 text-sm text-neutral-600 ring-1 ring-neutral-200">${esc(r)}</button>`).join('')}</div>` : ''}
+      </div>
+
+      <div id="visited-fields" class="flex flex-col gap-6">
+        <label class="flex flex-col gap-2"><span class="text-sm font-medium">방문일</span>
+          <input name="date" type="date" max="${today()}" value="${esc(base?.date || today())}" class="h-12 appearance-none ${inputCls}"></label>
+        <div class="flex flex-col gap-1"><span class="text-sm font-medium">평점</span><div id="rating" class="-ml-2 flex"></div></div>
+        <label class="flex h-11 items-center gap-3"><input name="revisit" type="checkbox" ${base?.revisit ? 'checked' : ''} class="h-5 w-5 accent-neutral-900"><span>또 가고 싶어요</span></label>
+      </div>
+
+      <label class="flex flex-col gap-2"><span class="text-sm font-medium">한줄평</span>
+        <input name="summary" maxlength="100" autocomplete="off" value="${esc(base?.summary)}" class="h-12 ${inputCls}"></label>
+      <label class="flex flex-col gap-2"><span class="text-sm font-medium">메모</span>
+        <textarea name="memo" rows="4" maxlength="5000" class="py-3 ${inputCls}">${esc(base?.memo)}</textarea></label>
+
+      <div class="flex flex-col gap-2"><span class="text-sm font-medium">사진 (최대 ${MAX_PHOTOS}장)</span><div id="photos" class="grid grid-cols-4 gap-2"></div></div>
+
+      <p id="form-error" role="alert" class="text-sm font-medium text-red-600"></p>
+      <div class="flex gap-2">
+        ${base ? '<button type="button" data-act="cancel" class="h-12 flex-1 rounded-xl bg-neutral-100 font-medium">취소</button>' : ''}
+        <button id="btn-save" type="submit" class="h-12 flex-[2] rounded-xl bg-neutral-900 font-medium text-white disabled:opacity-40">저장</button>
+      </div>
+    </form>`;
+
+  initPickMap();
+  renderStatus();
+  renderRating();
+  renderDraftPhotos();
+
+  const form = $('form', el);
+  form.onsubmit = (e) => { e.preventDefault(); saveForm(form); };
+  form.oninput = (e) => { if (e.target.id !== 'place-q') draft.dirty = true; };
+  form.onchange = (e) => {
+    if (e.target.name === 'status') { draft.status = e.target.value; renderStatus(); }
+    if (e.target.name === 'category') { draft.category = e.target.value; drawPick(); }
+    if (e.target.id === 'photo-input') addPhotos([...e.target.files]);
+  };
+  $('#place-q').onkeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); if (!e.isComposing) searchPlace(); }
+  };
+  form.onclick = (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const { act, region, star, remove, result } = btn.dataset;
+    if (act === 'search') searchPlace();
+    if (act === 'here') useCurrentLocation(btn);
+    if (act === 'cancel') goBack();
+    if (region) { form.region.value = region; draft.dirty = true; }
+    if (star) { draft.rating = Number(star); draft.dirty = true; renderRating(); }
+    if (remove) { draft.photos = draft.photos.filter((p) => p.id !== remove); draft.dirty = true; renderDraftPhotos(); }
+    if (result) pickResult(searchResults[result], form);
+  };
+}
+function closeForm() {
+  if (!draft) return;
+  pickMap?.remove();
+  pickMap = pickMarker = null;
+  draft = null;
+  $('#view-form').innerHTML = '';
+}
+
+function initPickMap() {
+  const has = draft.lat !== null;
+  pickMap = L.map('pick-map', { zoomControl: false })
+    .setView(has ? [draft.lat, draft.lng] : map.getCenter(), has ? 16 : map.getZoom());
+  pickMap.attributionControl.setPrefix(false);
+  watchSize(pickMap);
+  makeTiles().addTo(pickMap);
+  pickMap.on('click', (e) => { const ll = e.latlng.wrap(); setPos(ll.lat, ll.lng); });
+  drawPick();
+}
+function setPos(lat, lng, zoom) {
+  draft.lat = lat;
+  draft.lng = lng;
+  draft.dirty = true;
+  if (zoom) pickMap.setView([lat, lng], zoom, { animate: false });
+  drawPick();
+}
+function drawPick() {
+  const has = draft.lat !== null;
+  $('#pos-hint').textContent = has ? '위치를 찍었어요. 다른 곳을 탭하면 옮겨져요.' : '지도를 탭해서 위치를 찍어 주세요.';
+  if (!has) return;
+  pickMarker?.remove();
+  pickMarker = L.marker([draft.lat, draft.lng], { icon: pinIcon(draft.category, false, false), interactive: false }).addTo(pickMap);
+}
+async function useCurrentLocation(btn) {
+  const d = draft;
+  btn.disabled = true;
+  try {
+    const [lat, lng] = await locate();
+    if (draft === d) setPos(lat, lng, 17);
+  } catch (err) { toast(err.message); }
+  btn.disabled = false;
+}
+
+let searchResults = [];
+let lastSearch = 0;
+/** Nominatim 이용 정책: 초당 1회 이하, 자동완성 금지 → 버튼/엔터로만 검색 */
+async function searchPlace() {
+  const q = $('#place-q').value.trim();
+  if (!q || Date.now() - lastSearch < 1100) return;
+  lastSearch = Date.now();
+  const d = draft;
+  const box = $('#place-results');
+  box.innerHTML = '<p class="py-2 text-sm text-neutral-500">찾는 중…</p>';
+  try {
+    const params = new URLSearchParams({ q, format: 'jsonv2', limit: '5', addressdetails: '1', 'accept-language': 'ko' });
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`);
+    if (!res.ok) throw new Error(res.status);
+    const found = await res.json();
+    if (draft !== d) return;
+    searchResults = found;
+    box.innerHTML = found.length
+      ? `<ul class="divide-y divide-neutral-100 rounded-xl ring-1 ring-neutral-200">${found.map((r, i) => `
+          <li><button type="button" data-result="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
+            <span class="block truncate font-medium">${esc(r.name || r.display_name.split(',')[0])}</span>
+            <span class="block truncate text-sm text-neutral-500">${esc(r.display_name)}</span></button></li>`).join('')}</ul>`
+      : '<p class="py-2 text-sm text-neutral-500">결과가 없어요. 동네 이름으로 찾은 뒤 지도를 탭해 보세요.</p>';
+  } catch {
+    if (draft === d) box.innerHTML = '<p class="py-2 text-sm text-neutral-500">검색하지 못했어요. 인터넷 연결을 확인하거나 지도를 탭해 주세요.</p>';
+  }
+}
+function pickResult(r, form) {
+  setPos(Number(r.lat), Number(r.lon), 17);
+  const a = r.address || {};
+  const region = a.city || a.town || a.county || a.province || a.state || '';
+  if (!form.name.value && r.name) form.name.value = r.name.slice(0, 60);
+  if (!form.region.value) form.region.value = region.replace(/(특별자치시|특별자치도|특별시|광역시|시|군)$/, '').slice(0, 20);
+  $('#place-results').innerHTML = '';
+}
+
+function renderStatus() {
+  $('#visited-fields').style.display = draft.status === 'wish' ? 'none' : '';
+}
+function renderRating() {
+  $('#rating').innerHTML = [1, 2, 3, 4, 5].map((n) => `
+    <button type="button" data-star="${n}" aria-label="${n}점" aria-pressed="${draft.rating === n}"
+      class="h-12 w-12 text-3xl leading-none ${n <= draft.rating ? 'text-amber-500' : 'text-neutral-200'}">★</button>`).join('');
+}
+function renderDraftPhotos() {
+  $('#photos').innerHTML = draft.photos.map((p, i) => `
+    <div class="relative aspect-square">
+      <img src="${p.url}" alt="첨부 사진 ${i + 1}" class="h-full w-full rounded-xl object-cover">
+      <button type="button" data-remove="${esc(p.id)}" aria-label="사진 ${i + 1} 빼기" class="absolute right-0 top-0 flex h-9 w-9 items-center justify-center">
+        <span class="rounded-full bg-black/60 p-1 text-white">${icon('close', 'h-3.5 w-3.5')}</span></button>
+    </div>`).join('') + (draft.photos.length < MAX_PHOTOS ? `
+    <label class="flex aspect-square cursor-pointer flex-col items-center justify-center gap-1 rounded-xl bg-neutral-100 text-xs text-neutral-500 focus-within:ring-2 focus-within:ring-neutral-900">
+      ${icon('camera')}${draft.busy ? '처리 중' : '추가'}
+      <input id="photo-input" type="file" accept="image/*" multiple ${draft.busy ? 'disabled' : ''} class="sr-only"></label>` : '');
+  $('#btn-save').disabled = draft.busy;
+}
+/** 긴 변을 max로 줄인 JPEG. square면 가운데를 정사각형으로 자른다. (캔버스를 거치며 사진 속 GPS 정보도 제거) */
+async function resizeImage(blob, max, square) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const { naturalWidth: w, naturalHeight: h } = img;
+    const side = Math.min(w, h);
+    const [sw, sh] = square ? [side, side] : [w, h];
+    const scale = Math.min(1, max / Math.max(sw, sh));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(sw * scale));
+    canvas.height = Math.max(1, Math.round(sh * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, (w - sw) / 2, (h - sh) / 2, sw, sh, 0, 0, canvas.width, canvas.height);
+    return await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('encode'))), 'image/jpeg', 0.82));
+  } finally { URL.revokeObjectURL(url); }
+}
+async function addPhotos(files) {
+  const d = draft;
+  const room = MAX_PHOTOS - d.photos.length;
+  if (files.length > room) toast(`사진은 ${MAX_PHOTOS}장까지 넣을 수 있어요`);
+  d.busy = d.dirty = true;
+  renderDraftPhotos();
+  for (const file of files.slice(0, room)) {
+    try {
+      const blob = await resizeImage(file, PHOTO_SIZE);
+      if (draft !== d) return;
+      d.photos.push({ id: uid(), blob, url: photoUrl(blob) });
+    } catch { toast('열 수 없는 사진이 있어 건너뛰었어요'); }
+  }
+  if (draft !== d) return;
+  d.busy = false;
+  renderDraftPhotos();
+}
+const toDataURL = (blob) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(blob);
+});
+
+async function saveForm(form) {
+  const d = draft;
+  if (d.busy) return;
+  const visited = d.status === 'visited';
+  const name = form.name.value.trim();
+  const error =
+    d.lat === null ? '지도에서 위치를 찍어 주세요.'
+    : !name ? '장소명을 입력해 주세요.'
+    : visited && !form.date.value ? '방문일을 골라 주세요.'
+    : visited && form.date.value > today() ? '방문일은 오늘까지만 고를 수 있어요.'
+    : visited && !d.rating ? '평점을 골라 주세요.' : '';
+  $('#form-error').textContent = error;
+  if (error) return;
+
+  d.busy = true;
+  $('#btn-save').disabled = true;
+  try {
+    const now = Date.now();
+    const place = {
+      id: d.base?.id ?? uid(),
+      name,
+      category: d.category,
+      status: d.status,
+      region: form.region.value.trim().replace(/^#/, ''),
+      date: visited ? form.date.value : '',
+      rating: visited ? d.rating : 0,
+      revisit: visited && form.revisit.checked,
+      summary: form.summary.value.trim(),
+      memo: form.memo.value.trim(),
+      photos: d.photos.map((p) => p.id),
+      thumb: d.photos.length ? await toDataURL(await resizeImage(d.photos[0].blob, 200, true)) : '',
+      lat: d.lat,
+      lng: d.lng,
+      createdAt: d.base?.createdAt ?? now,
+      updatedAt: now,
+    };
+    const old = d.base?.photos ?? [];
+    await tx('readwrite', (store, photos) => {
+      store.put(place);
+      old.filter((id) => !place.photos.includes(id)).forEach((id) => photos.delete(id));
+      d.photos.filter((p) => !old.includes(p.id)).forEach((p) => photos.put({ id: p.id, blob: p.blob }));
+    });
+    d.dirty = false;
+    navigator.storage?.persist?.().catch(() => {});
+    await reload();
+    toast('저장했어요');
+    showOnMap(place);
+  } catch (err) {
+    saveError(err);
+    d.busy = false;
+    if (draft === d) $('#btn-save').disabled = false;
+  }
+}
+
+/* ---------- 설정 / 백업 ---------- */
+function renderSettings() {
+  const visited = places.filter((p) => !isWish(p));
+  const last = Number(prefs.get('lastBackup', 0));
+  const changed = places.some((p) => p.updatedAt > last);
+  const tiles = prefs.get('tiles', 'osm');
+  const el = $('#view-settings');
+  el.innerHTML = `
+    <div class="flex flex-col gap-9 px-4 pb-10 pt-5">
+      <section>
+        <h1 class="text-xl font-bold">설정</h1>
+        <p class="mt-5 text-sm text-neutral-500">다녀온 곳</p>
+        <p class="text-4xl font-bold">${visited.length}<span class="ml-1 text-lg font-medium">곳</span></p>
+        <dl class="mt-4 divide-y divide-neutral-100">
+          ${Object.entries(CATS).map(([k, c]) => `<div class="flex items-center justify-between py-3">
+            <dt class="flex items-center gap-2"><span class="h-2 w-2 rounded-full" style="background:${c.color}"></span>${c.label}</dt>
+            <dd class="font-semibold">${visited.filter((p) => p.category === k).length}</dd></div>`).join('')}
+          <div class="flex items-center justify-between py-3"><dt>가고 싶은 곳</dt><dd class="font-semibold">${places.length - visited.length}</dd></div>
+        </dl>
+      </section>
+      <section>
+        <h2 class="text-lg font-bold">백업</h2>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">기록은 이 기기의 브라우저에만 저장돼요. 가끔 백업 파일을 받아 두세요.</p>
+        <p class="mt-2 text-sm ${places.length && changed ? 'font-medium text-red-600' : 'text-neutral-500'}">
+          ${last ? `마지막 백업: ${esc(new Date(last).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }))}` : '아직 백업한 적이 없어요'}${last && changed ? ' · 이후 바뀐 기록이 있어요' : ''}</p>
+        <div class="mt-4 flex flex-col gap-2">
+          <button type="button" data-act="export" ${places.length ? '' : 'disabled'} class="h-12 rounded-xl bg-neutral-900 font-medium text-white disabled:opacity-40">백업 파일 내보내기</button>
+          <label class="flex h-12 cursor-pointer items-center justify-center rounded-xl bg-neutral-100 font-medium focus-within:ring-2 focus-within:ring-neutral-900">백업 파일 불러오기
+            <input id="import-input" type="file" accept=".json,application/json" class="sr-only"></label>
+        </div>
+      </section>
+      <section>
+        <h2 class="mb-3 text-lg font-bold">지도 모양</h2>
+        ${segment('tiles', Object.entries(TILES).map(([k, t]) => [k, t.label]), tiles)}
+      </section>
+    </div>`;
+  el.onclick = async (e) => {
+    const btn = e.target.closest('[data-act="export"]');
+    if (!btn) return;
+    btn.disabled = true;
+    try { await exportBackup(); } catch (err) { console.error(err); toast('백업 파일을 만들지 못했어요'); }
+    if (btn.isConnected) renderSettings();
+  };
+  el.onchange = async (e) => {
+    if (e.target.name === 'tiles') {
+      prefs.set('tiles', e.target.value);
+      tileLayer.remove();
+      tileLayer = makeTiles().addTo(map);
+    }
+    if (e.target.id === 'import-input' && e.target.files[0]) {
+      const file = e.target.files[0];
+      e.target.value = '';
+      await importBackup(file);
+    }
+  };
+}
+
+async function exportBackup() {
+  const startedAt = Date.now();
+  // 사진이 많아도 거대한 문자열 하나를 만들지 않도록 조각으로 이어 붙인다
+  const parts = [`{"app":"${BACKUP_APP}","version":1,"exportedAt":"${new Date().toISOString()}","places":[`];
+  for (const [i, p] of places.entries()) {
+    const photos = [];
+    for (const ph of await loadPhotos(p.photos)) photos.push(await toDataURL(ph.blob));
+    parts.push(new Blob([(i ? ',' : '') + JSON.stringify({ ...p, photos })]));
+  }
+  parts.push(']}');
+  const file = new File(parts, `발자국-백업-${today()}.json`, { type: 'application/json' });
+
+  // 아이폰 홈 화면 앱은 다운로드가 불편해서 공유 시트(파일에 저장)를 먼저 시도
+  let shared = false;
+  if (navigator.standalone && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); shared = true; } catch (err) { if (err.name === 'AbortError') return; }
+  }
+  if (!shared) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file);
+    a.download = file.name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  prefs.set('lastBackup', startedAt);
+  toast('백업 파일을 만들었어요');
+}
+
+/** 백업 속 장소를 검사해 안전한 형태로. 잘못된 항목은 null */
+function cleanPlace(r) {
+  if (!r || typeof r !== 'object') return null;
+  const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+  const name = str(r.name, 60).trim();
+  const okPos = Number.isFinite(r.lat) && Number.isFinite(r.lng) && Math.abs(r.lat) <= 90 && Math.abs(r.lng) <= 180;
+  if (!name || !okPos || !Object.hasOwn(CATS, r.category)) return null;
+  const wish = r.status === 'wish';
+  const time = (v) => (Number.isFinite(v) ? v : Date.now());
+  return {
+    id: /^[a-z0-9]{1,40}$/.test(r.id) ? r.id : uid(),
+    name,
+    category: r.category,
+    status: wish ? 'wish' : 'visited',
+    region: str(r.region, 20),
+    date: !wish && /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : '',
+    rating: wish ? 0 : Math.min(5, Math.max(1, Math.round(r.rating) || 1)),
+    revisit: !wish && r.revisit === true,
+    summary: str(r.summary, 100),
+    memo: str(r.memo, 5000),
+    photos: [],
+    thumb: IMAGE_DATA.test(r.thumb) ? r.thumb : '',
+    lat: r.lat,
+    lng: r.lng,
+    createdAt: time(r.createdAt),
+    updatedAt: time(r.updatedAt),
+  };
+}
+function dataURLToBlob(url) {
+  const [head, body] = url.split(',');
+  const bin = atob(body);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: head.slice(5, head.indexOf(';')) });
+}
+async function importBackup(file) {
+  let incoming;
+  let skipped = 0;
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.app !== BACKUP_APP || !Array.isArray(data.places)) throw new Error('format');
+    incoming = new Map();
+    for (const raw of data.places) {
+      const place = cleanPlace(raw);
+      if (!place) { skipped++; continue; }
+      const photos = (Array.isArray(raw.photos) ? raw.photos : [])
+        .filter((u) => typeof u === 'string' && IMAGE_DATA.test(u)).slice(0, MAX_PHOTOS)
+        .map((u) => ({ id: uid(), blob: dataURLToBlob(u) }));
+      place.photos = photos.map((p) => p.id);
+      incoming.set(place.id, { place, photos });
+    }
+  } catch (err) {
+    console.error(err);
+    toast('이 앱의 백업 파일이 아니거나 파일이 손상됐어요');
+    return;
+  }
+  if (!incoming.size) { toast('불러올 기록이 없어요'); return; }
+
+  let mode = 'merge';
+  if (places.length) {
+    mode = await ask(`백업에서 ${incoming.size}곳을 찾았어요`,
+      `합치기는 지금 기록에 더하고, 같은 기록은 최근에 수정한 쪽을 남겨요. 전체 교체는 지금 있는 ${places.length}곳을 모두 지우고 되돌릴 수 없어요.`, [
+        { label: '합치기', value: 'merge', style: 'primary' },
+        { label: '전체 교체', value: 'replace', style: 'danger' },
+        { label: '취소', value: null }]);
+    if (!mode) return;
+  }
+  try {
+    let count = 0;
+    await tx('readwrite', (store, photoStore) => {
+      if (mode === 'replace') { store.clear(); photoStore.clear(); }
+      for (const { place, photos } of incoming.values()) {
+        const mine = mode === 'merge' ? findPlace(place.id) : null;
+        if (mine && mine.updatedAt >= place.updatedAt) continue;
+        mine?.photos.forEach((id) => photoStore.delete(id));
+        store.put(place);
+        photos.forEach((p) => photoStore.put(p));
+        count++;
+      }
+    });
+    await reload();
+    fitAll();
+    if (location.hash === '#settings') renderSettings();
+    toast(`${count}곳을 불러왔어요${skipped ? ` (잘못된 항목 ${skipped}개 제외)` : ''}`);
+  } catch (err) { saveError(err); }
+}
+
+/* ---------- 화면 이동 (주소의 # 사용 → 휴대폰 뒤로 가기 지원) ---------- */
+let currentHash = '';
+let depth = 0;
+let restoring = false;
+let renderToken = 0;
+
+function goBack() {
+  if (depth > 1) history.back(); else location.hash = '#map';
+}
+async function render() {
+  const token = ++renderToken;
+  const isCurrent = () => token === renderToken;
+  const [name, id] = (currentHash.slice(1) || 'map').split('/');
+  closeForm();
+  viewUrls.forEach((u) => URL.revokeObjectURL(u));
+  viewUrls = [];
+
+  const view = { map: 'map', list: 'list', add: 'form', edit: 'form', visit: 'form', detail: 'detail', settings: 'settings' }[name] || 'map';
+  for (const v of ['list', 'form', 'detail', 'settings']) $(`#view-${v}`).hidden = v !== view;
+  $('#view-map').inert = view !== 'map';
+  renderTabs(view === 'form' ? (name === 'add' ? 'add' : '') : view);
+  if (view === 'list') renderList();
+  if (view === 'settings') renderSettings();
+  try {
+    if (view === 'detail') { $('#view-detail').innerHTML = ''; await renderDetail(id, isCurrent); $('#view-detail').scrollTop = 0; }
+    if (view === 'form') await renderForm(name === 'add' ? null : id, name === 'visit', isCurrent);
+  } catch (err) { console.error(err); toast('기록을 열지 못했어요'); }
+}
+async function onHashChange() {
+  if (restoring) { restoring = false; return; }
+  const next = location.hash || '#map';
+  if (draft?.dirty && next !== currentHash) {
+    restoring = true;
+    location.hash = currentHash;
+    const leave = await ask('저장하지 않고 나갈까요?', '입력한 내용이 사라져요.', [
+      { label: '계속 작성', value: null, style: 'primary' }, { label: '나가기', value: true }]);
+    if (leave && draft) { draft.dirty = false; location.hash = next; }
+    return;
+  }
+  currentHash = next;
+  depth++;
+  render();
+}
+
+/* ---------- 시작 ---------- */
+async function start() {
+  $('#btn-locate').innerHTML = icon('locate');
+  initMap();
+  renderChips();
+  document.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-filter]');
+    if (chip) setFilter(chip.dataset.filter);
+  });
+  $('#q').oninput = renderList;
+  $('#sort').onchange = renderList;
+  let me;
+  $('#btn-locate').onclick = async () => {
+    try {
+      const pos = await locate();
+      me?.remove();
+      me = L.circleMarker(pos, { radius: 7, color: '#fff', weight: 3, fillColor: '#171717', fillOpacity: 1, interactive: false }).addTo(map);
+      map.setView(pos, 15);
+    } catch (err) { toast(err.message); }
+  };
+  addEventListener('beforeunload', (e) => { if (draft?.dirty) e.preventDefault(); });
+
+  try {
+    db = await openDB();
+    await reload();
+    fitAll();
+  } catch (err) {
+    console.error(err);
+    renderTabs('map');
+    await ask('저장소를 열 수 없어요', '시크릿 모드에서는 기록을 저장할 수 없을 수 있어요. 일반 창에서 다시 열어 주세요.', [{ label: '확인', value: true, style: 'primary' }]);
+    return;
+  }
+  addEventListener('hashchange', onHashChange);
+  currentHash = location.hash || '#map';
+  render();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+}
+start();
