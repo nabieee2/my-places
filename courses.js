@@ -291,7 +291,8 @@ function renderCourse(id) {
     if (act === 'again') {
       const btn = e.target.closest('button');
       if (btn.disabled) return;
-      btn.disabled = true; // 두 번 눌러도 하나만 // 예전 코스는 그대로 두고 똑같은 계획을 새로 만든다
+      btn.disabled = true; // 두 번 눌러도 하나만
+      // 예전 코스는 그대로 두고 똑같은 계획을 새로 만든다
       const plainName = (x) => x.name.replace(/ \(\d+번째\)$/, '');
       const name = plainName(c);
       const times = Math.max(...courses.filter((x) => plainName(x) === name).map((x) => Number(x.name.match(/ \((\d+)번째\)$/)?.[1]) || 1)) + 1;
@@ -312,33 +313,45 @@ function renderCourse(id) {
   };
 }
 
-/** 다녀온 코스에 담긴 '가고 싶은 곳'을 한 번에 다녀온 곳으로 바꾼다. 방문일은 코스 날짜가 지났을 때만 넣는다 */
+const askedVisits = new Set(); // '그대로 두기'를 고른 코스를 앱을 켜 둔 동안 다시 묻지 않는다
+/** 다녀온 코스의 장소에 다녀온 날을 남긴다. 가고 싶은 곳은 다녀온 곳으로 바꾸고, 날짜는 코스 날짜가 지났을 때만 넣는다 */
 async function visitStops(c) {
   const dates = new Map();
   c.days.forEach((ids, day) => ids.forEach((id) => {
-    if (dates.has(id) || !findPlace(id) || !isWish(findPlace(id))) return;
+    const p = findPlace(id);
+    if (!p) return;
     let date = '';
     if (c.start) {
       const [y, m, d] = c.start.split('-').map(Number);
       date = new Date(Date.UTC(y, m - 1, d + day)).toISOString().slice(0, 10);
     }
-    dates.set(id, date <= today() ? date : '');
+    if (date > today()) date = '';
+    if (isWish(p) || (date && !visitsOf(p).includes(date))) dates.set(id, [...(dates.get(id) || []), date]);
   }));
-  if (!dates.size) return;
-  const names = [...dates.keys()].map((id) => findPlace(id).name);
-  const ok = await ask(`가고 싶은 곳 ${dates.size}곳도 다녀왔나요?`, `'${names.slice(0, 3).join(', ')}'${names.length > 3 ? ` 외 ${names.length - 3}곳` : ''} 기록이 다녀온 곳으로 바뀌어요. 평점은 나중에 장소에서 남길 수 있어요.`, [
-    { label: '다녀온 곳으로 바꾸기', value: true, style: 'primary' }, { label: '그대로 두기', value: null }]);
-  if (!ok) return;
+  const key = `${c.id}/${c.start}/${[...dates.keys()]}`;
+  if (!dates.size || askedVisits.has(key)) return;
+  const stops = [...dates.keys()].map(findPlace);
+  const wishes = stops.filter(isWish);
+  const names = (list) => `'${list.slice(0, 3).map((p) => p.name).join(', ')}'${list.length > 3 ? ` 외 ${list.length - 3}곳` : ''}`;
+  const more = stops.length - wishes.length;
+  const ok = await (wishes.length
+    ? ask(`아직 안 가본 ${wishes.length}곳도 다녀왔나요?`, `${names(wishes)} 기록이 다녀온 곳으로 바뀌어요.${more ? ` 전에 다녀온 ${more}곳에는 이번에 간 날이 더해져요.` : ''} 평점은 나중에 장소에서 남길 수 있어요.`, [
+      { label: '다녀온 곳으로 바꾸기', value: true, style: 'primary' }, { label: '그대로 두기', value: null }])
+    : ask(`${more}곳에 이번에 간 날을 남길까요?`, `${names(stops)}의 다녀온 날에 코스 날짜가 더해져요.`, [
+      { label: '날짜 남기기', value: true, style: 'primary' }, { label: '그대로 두기', value: null }]));
+  if (!ok) { askedVisits.add(key); return; }
   const now = Date.now();
-  const changed = [...dates].filter(([id]) => findPlace(id)).map(([id, date]) => ({ ...findPlace(id), status: 'visited', date, updatedAt: now }));
+  const changed = [...dates].filter(([id]) => findPlace(id)).map(([id, days]) => {
+    const p = findPlace(id);
+    return { ...p, status: 'visited', preset: false, ...withVisits([...(isWish(p) ? [] : visitsOf(p)), ...days]), updatedAt: now };
+  });
   try {
     await tx('readwrite', (store) => { changed.forEach((p) => store.put(p)); });
     changed.forEach((p) => Object.assign(findPlace(p.id), p));
     renderMarkers();
-    toast(`${changed.length}곳을 다녀온 곳으로 바꿨어요`);
+    toast(wishes.length ? `${wishes.length}곳을 다녀온 곳으로 바꿨어요` : `${more}곳에 다녀온 날을 남겼어요`);
   } catch (err) { saveError(err); }
 }
-
 /* ---------- 코스 편집 ---------- */
 function renderCourseEdit(id) {
   const c = findCourse(id);
@@ -371,7 +384,7 @@ function renderCourseEdit(id) {
     if (!key) return;
     c[key] = key === 'name' ? e.target.value.trim() : e.target.value;
     saveCourse(c);
-    if (key === 'status' && c.status === 'done') visitStops(c);
+    if (key === 'status' && c.status === 'done' && c.start) visitStops(c);
     if (key === 'start') { renderCourseDays(c); showRoads(c); }
 
   };
@@ -381,7 +394,11 @@ function renderCourseEdit(id) {
     const { act } = btn.dataset;
     const day = Number(btn.dataset.day);
     const i = Number(btn.dataset.i);
-    if (act === 'finish') { leaveTo(`#course/${c.id}`); return; }
+    if (act === 'finish') {
+      if (c.status === 'done') await visitStops(c); // 날짜를 나중에 정했을 수 있다
+      if (currentHash === `#course-edit/${c.id}`) leaveTo(`#course/${c.id}`);
+      return;
+    }
     if (act === 'pick') { pickStops(c, day, refresh); return; }
     if (act === 'delete') {
       const ok = await ask('이 코스를 삭제할까요?', '코스만 지워지고, 담긴 장소 기록은 그대로 남아요.', [
@@ -554,12 +571,12 @@ function pickStops(c, day, onChange) {
     const rows = places
       .filter((p) => !region.value || p.region === region.value)
       .filter((p) => !q || textMatches([p.name, p.region], q))
-      .sort((a, b) => (from ? distance(from, a) - distance(from, b) : 0) || (c.status === 'plan' ? isWish(b) - isWish(a) : isWish(a) - isWish(b)) || (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
+      .sort((a, b) => (from ? distance(from, a) - distance(from, b) : 0) || Boolean(a.preset) - Boolean(b.preset) || (c.status === 'plan' ? isWish(b) - isWish(a) : isWish(a) - isWish(b)) || (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
     const top = list.scrollTop;
     list.innerHTML = rows.map((p) => {
       const count = c.days.flat().filter((id) => id === p.id).length;
       const gap = !from ? '' : distance(from, p) < 50 ? '' : pickRoads.get(routeKey([from, p])) || `직선 ${kmText(distance(from, p))}`;
-      const meta = [p.region, isWish(p) ? '가고 싶은 곳' : from ? '' : prettyDate(p.date), gap].filter(Boolean).map(esc).join(' · ');
+      const meta = [p.region, p.preset ? '가볼 만한 곳' : isWish(p) ? '가고 싶은 곳' : from ? '' : prettyDate(p.date), gap].filter(Boolean).map(esc).join(' · ');
       return `<li class="flex items-center"><button type="button" data-pick="${esc(p.id)}" class="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left active:bg-neutral-50">
         <span class="h-2 w-2 shrink-0 rounded-full" style="background:${CATS[p.category].color}"></span>
         <span class="min-w-0 flex-1"><span class="block truncate font-medium">${esc(p.name)}</span><span class="block truncate text-sm text-neutral-500">${meta}</span></span>

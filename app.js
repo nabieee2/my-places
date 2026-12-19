@@ -11,7 +11,7 @@ const CATS = {
   play: { label: '체험', color: '#dc2626' },
   etc: { label: '기타', color: '#525252' },
 };
-const FILTERS = { all: '전체', fav: '주요 장소', ...Object.fromEntries(Object.entries(CATS).map(([k, c]) => [k, c.label])), wish: '가고 싶은 곳', again: '또 갈 곳' };
+const FILTERS = { all: '전체', mine: '내 기록', spot: '가볼 만한 곳', fav: '주요 장소', ...Object.fromEntries(Object.entries(CATS).map(([k, c]) => [k, c.label])), wish: '가고 싶은 곳', again: '또 갈 곳' };
 // 저장값은 예전 별점과 같은 1~5라서 이전 기록과 백업이 그대로 이어진다
 const RATINGS = { 5: '강력추천', 4: '추천', 3: '쏘쏘', 2: '그저그래', 1: '비추천' };
 // 카카오 JavaScript 키. 등록한 주소에서만 작동하는 공개용 키이며, 설정 화면에 넣은 키가 있으면 그것을 쓴다
@@ -33,6 +33,12 @@ const today = () => {
 };
 const prettyDate = (s) => (s ? s.replaceAll('-', '.') : '');
 const isWish = (p) => p.status === 'wish';
+/** 다녀온 날들, 오래된 순서. date는 그중 가장 최근이고, 예전 기록에는 date만 있다 */
+const visitsOf = (p) => (p.visits?.length ? p.visits : p.date ? [p.date] : []);
+function withVisits(dates) {
+  const visits = [...new Set(dates.filter(Boolean))].sort();
+  return { visits, date: visits.at(-1) || '' };
+}
 
 const ICON_PATHS = {
   map: '<path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4Zm0 0v13.5m6-11V20"/>',
@@ -141,7 +147,9 @@ function sortImported(p) {
 function matches(p) {
   if (filter === 'all') return true;
   if (filter === 'fav') return Boolean(p.fav);
-  if (filter === 'wish') return isWish(p);
+  if (filter === 'mine') return !p.preset;
+  if (filter === 'spot') return Boolean(p.preset);
+  if (filter === 'wish') return isWish(p) && !p.preset;
   if (filter === 'again') return !isWish(p) && p.revisit;
   if (filter.startsWith('when-')) return inSeason(p, filter.slice(5)); // 계절 화면에서 넘어온 것
   return p.category === filter;
@@ -157,13 +165,15 @@ async function reload() {
 let map;
 const markers = new Map();
 
-/** 핀 모양. 지도의 pin()에 넘길 { html, cls } */function pinShape(category, wish, selected) {
-  const inner = wish
+/** 핀 모양. 지도의 pin()에 넘길 { html, cls }. 기본 장소는 흰 핀이라 내 기록과 구분된다 */
+function pinShape(category, wish, selected, spot = false) {
+  const { color } = CATS[category];
+  const inner = spot ? `<circle cx="16" cy="15.500" r="5" fill="${color}"/>` : wish
     ? '<path d="M16 22s-6-3.6-6-7.6c0-3.6 4.6-4.4 6-1.4 1.4-3 6-2.200 6 1.4 0 4-6 7.600-6 7.600Z" fill="#fff"/>'
     : '<circle cx="16" cy="15.500" r="5" fill="#fff"/>';
   return {
-    cls: `pin${wish ? ' wish' : ''}${selected ? ' selected' : ''}`,
-    html: `<svg width="32" height="40" viewBox="0 0 32 40"><path d="M16 39C10 31 2 24 2 15.500a14 14 0 0 1 28 0C30 24 22 31 16 39Z" fill="${CATS[category].color}" stroke="#fff" stroke-width="2"/>${inner}</svg>`,
+    cls: `pin${wish && !spot ? ' wish' : ''}${selected ? ' selected' : ''}`,
+    html: `<svg width="32" height="40" viewBox="0 0 32 40"><path d="M16 39C10 31 2 24 2 15.500a14 14 0 0 1 28 0C30 24 22 31 16 39Z" fill="${spot ? '#fff' : color}" stroke="${spot ? color : '#fff'}" stroke-width="2"/>${inner}</svg>`,
   };
 }
 /** 큰 지도를 (다시) 만든다. 지도 모양을 바꿔도 보던 자리를 유지한다.
@@ -196,7 +206,24 @@ function groupPlaces(list, zoom) {
     const x = (p.lng / 360) * scale;
     const y = (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale;
     const near = p.id === selectedId ? null : groups.find((g) => !g.alone && Math.hypot(g.x - x, g.y - y) < CLUSTER_PX);
-    if (near) near.items.push(p); else groups.push({ x, y, items: [p], alone: p.id === selectedId });
+    if (near) { near.items.push(p); near.sx += x; near.sy += y; near.n += 1; }
+    else groups.push({ x, y, sx: x, sy: y, n: 1, items: [p], alone: p.id === selectedId });
+  }
+  // 묶음은 가운데에 그리므로, 그린 자리가 겹치는 묶음끼리는 합친다
+  const middle = (g) => [g.sx / g.n, g.sy / g.n];
+  for (let i = 0; i < groups.length; i++) {
+    const a = groups[i];
+    if (a.items.length < 2) continue;
+    const j = groups.findIndex((b, k) => {
+      if (k <= i || b.items.length < 2) return false;
+      const [[ax, ay], [bx, by]] = [middle(a), middle(b)];
+      return Math.hypot(ax - bx, ay - by) < CLUSTER_PX - 8;
+    });
+    if (j < 0) continue;
+    const [b] = groups.splice(j, 1);
+    a.items.push(...b.items);
+    a.sx += b.sx; a.sy += b.sy; a.n += b.n;
+    i = -1; // 자리가 옮겨졌으니 처음부터 다시 본다
   }
   return groups.map((g) => g.items);
 }
@@ -206,7 +233,7 @@ function drawPins() {
   for (const items of groupPlaces(places.filter(matches), map.zoom())) {
     const [p] = items;
     if (items.length === 1) {
-      markers.set(p.id, map.pin(p.lat, p.lng, { ...pinShape(p.category, isWish(p), p.id === selectedId), title: p.name, onTap: () => select(p.id) }));
+      markers.set(p.id, map.pin(p.lat, p.lng, { ...pinShape(p.category, isWish(p), p.id === selectedId, p.preset), title: p.name, onTap: () => select(p.id) }));
       continue;
     }
     const middle = (key) => items.reduce((sum, i) => sum + i[key], 0) / items.length;
@@ -247,7 +274,7 @@ function select(id) {
   for (const key of [prev, id]) {
     const p = findPlace(key);
     if (!p || !markers.has(key)) continue;
-    const { html, cls } = pinShape(p.category, isWish(p), key === id);
+    const { html, cls } = pinShape(p.category, isWish(p), key === id, p.preset);
     markers.get(key).update(html, cls);
   }
   renderCard();
@@ -299,9 +326,9 @@ function textMatches(fields, q) {
   return text.includes(plain(q)) || q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => text.includes(w));
 }
 /** 검색 결과와 같은 곳을 이미 기록했으면 그 기록 */
-function recordedAt(name, lat, lng) {
+function recordedAt(name, lat, lng, list = places.filter((p) => !p.preset)) {
   const n = plain(name);
-  return places.find((p) => {
+  return list.find((p) => {
     const m = plain(p.name);
     const gap = metersBetween(p, { lat, lng });
     return (m === n && gap < 2000) || (gap < 100 && (m.includes(n) || n.includes(m)));
@@ -313,7 +340,7 @@ function showHits() {
     <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(name)}</span>${tag ? `<span class="shrink-0 text-sm text-neutral-500">${tag}</span>` : ''}</span>
     <span class="block truncate text-sm text-neutral-500">${esc(sub)}</span></button></li>`;
   showPanel(`<ul class="divide-y divide-neutral-100">${mapHits.map(({ place: p, r }, i) => (p
-    ? row(i, p.name, [p.region, CATS[p.category].label].filter(Boolean).join(' · '), '내 기록')
+    ? row(i, p.name, [p.region, CATS[p.category].label].filter(Boolean).join(' · '), p.preset ? '가볼 만한 곳' : '내 기록')
     : row(i, r.name, r.sub, r.approx ? '근처' : r.category ? CATS[r.category].label : ''))).join('')}</ul>`);
 }
 async function searchMap() {
@@ -327,14 +354,15 @@ async function searchMap() {
   showPanel('<p class="px-4 py-3 text-sm text-neutral-500">찾는 중…</p>');
   // "여수 향일암"처럼 지역을 함께 써도 내 기록을 찾는다
   const words = q.split(' ').length;
-  const mine = places.filter((p) => textMatches(words > 1 ? [p.region, p.name] : [p.name], q)).slice(0, 5);
+  const mine = places.filter((p) => textMatches(words > 1 ? [p.region, p.name] : [p.name], q))
+    .sort((a, b) => Boolean(a.preset) - Boolean(b.preset)).slice(0, 5);
   let rows = [];
   let failed = false;
   try { rows = await findPlaces(q, isCurrent, map.zoom() >= 12 ? map.center() : null); } catch (err) { console.error(err); failed = true; }
   if (!isCurrent()) return;
   const fresh = [];
   for (const r of rows) {
-    const place = r.name && recordedAt(r.name, r.lat, r.lng);
+    const place = r.name && (recordedAt(r.name, r.lat, r.lng) || recordedAt(r.name, r.lat, r.lng, places));
     if (!place) fresh.push({ r }); else if (!mine.includes(place)) mine.push(place);
   }
   mapHits = [...mine.map((place) => ({ place })), ...fresh];
@@ -373,7 +401,8 @@ function placeSummary(p) {
   const thumb = p.thumb
     ? `<img src="${esc(p.thumb)}" alt="" class="h-16 w-16 shrink-0 rounded-xl object-cover">`
     : `<span class="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-neutral-100 text-sm font-medium" style="color:${c.color}">${c.label}</span>`;
-  const meta = [p.region, isWish(p) ? '' : prettyDate(p.date)].filter(Boolean).map(esc).join(' · ');
+  const times = visitsOf(p).length;
+  const meta = [p.region, p.preset ? p.when : isWish(p) ? '' : prettyDate(p.date), times > 1 ? `${times}번`  : ''].filter(Boolean).map(esc).join(' · ');
   return `${thumb}
     <span class="min-w-0 flex-1">
       <span class="flex items-center gap-2">
@@ -381,7 +410,7 @@ function placeSummary(p) {
         <span class="truncate font-semibold">${esc(p.name)}</span>
       </span>
       <span class="mt-0.5 flex items-center gap-2 text-sm text-neutral-500">
-        ${isWish(p) ? '<span class="font-medium text-neutral-700">가고 싶은 곳</span>' : ratingLabel(p.rating)}
+        ${isWish(p) ? `<span class="whitespace-nowrap font-medium text-neutral-700">${p.preset ? '가볼 만한 곳' : '가고 싶은 곳'}</span>` : ratingLabel(p.rating)}
         <span class="truncate">${meta}</span>
       </span>
       ${p.summary ? `<span class="mt-0.5 block truncate text-sm text-neutral-600">${esc(p.summary)}</span>` : ''}
@@ -504,16 +533,20 @@ async function renderDetail(id, isCurrent) {
       <p class="text-sm font-medium" style="color:${c.color}">${c.label}${p.region ? ` <span class="text-neutral-500">· ${esc(p.region)}</span>` : ''}</p>
       <h1 class="mt-1 break-words text-2xl font-bold">${esc(p.name)}</h1>
       ${isWish(p)
-        ? '<p class="mt-2 text-neutral-600">아직 안 가본, 가고 싶은 곳</p>'
-        : `<p class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"><span class="text-lg">${ratingLabel(p.rating)}</span>${p.date ? `<span class="text-sm text-neutral-500">${prettyDate(p.date)} 방문</span>` : ''}</p>
+        ? `<p class="mt-2 text-neutral-600">${!p.preset ? '아직 안 가본, 가고 싶은 곳' : p.category === 'festival' ? '전국 유명 축제 · 날짜는 해마다 달라요' : '전국 유명 관광지'}</p>`
+        : `<p class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"><span class="text-lg">${ratingLabel(p.rating)}</span></p>
            ${p.revisit ? '<p class="mt-2 text-sm font-medium text-neutral-700">또 가고 싶어요</p>' : ''}`}
       ${p.summary ? `<p class="mt-5 break-words text-lg leading-relaxed">${esc(p.summary)}</p>` : ''}
       ${p.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(p.memo)}</p>` : ''}
-      <button type="button" data-act="when" class="mt-5 block w-full rounded-xl bg-neutral-100 px-4 py-3 text-left active:bg-neutral-200">
+      ${isWish(p) ? '' : `<button type="button" data-act="visits" class="mt-5 block w-full rounded-xl bg-neutral-100 px-4 py-3 text-left active:bg-neutral-200">
+        <span class="flex justify-between text-sm text-neutral-500"><span>다녀온 날${visitsOf(p).length > 1 ? ` · ${visitsOf(p).length}번` : ''}</span><span class="font-medium text-neutral-900">${visitsOf(p).length ? '또 갔어요' : '적기'}</span></span>
+        ${visitsOf(p).length ? `<span class="mt-1 block font-medium leading-relaxed">${[...visitsOf(p)].reverse().map((d) => `<span class="inline-block whitespace-nowrap pr-3">${prettyDate(d)}</span>`).join('')}</span>` : ''}</button>`}
+      <button type="button" data-act="when" class="${isWish(p) ? 'mt-5' : 'mt-2'} block w-full rounded-xl bg-neutral-100 px-4 py-3 text-left active:bg-neutral-200">
         <span class="flex justify-between text-sm text-neutral-500"><span>언제 가면 좋아요</span><span class="font-medium text-neutral-900">${p.when || seasonText(p) ? '고치기' : '적기'}</span></span>
         ${p.when ? `<span class="mt-1 block break-words font-medium">${esc(p.when)}</span>` : ''}${seasonText(p) ? `<span class="mt-1 block text-sm text-neutral-700">${esc(seasonText(p))}</span>` : ''}</button>
       <div class="mt-8 flex flex-col gap-2">
         ${isWish(p) ? `<a href="#visit/${esc(p.id)}" class="flex h-12 items-center justify-center rounded-xl bg-neutral-900 font-medium text-white">다녀왔어요</a>` : ''}
+        ${p.preset ? '<button type="button" data-act="want" class="h-12 rounded-xl bg-neutral-100 font-medium">가고 싶은 곳에 담기</button>' : ''}
         <a href="https://map.kakao.com/link/to/${kakaoSpot(p)}" target="_blank" rel="noopener" class="flex h-12 items-center justify-center rounded-xl bg-neutral-100 font-medium">카카오맵 길찾기</a>
         <button type="button" data-act="show" class="h-12 rounded-xl bg-neutral-100 font-medium">지도에서 보기</button>
         <button type="button" data-act="delete" class="h-12 rounded-xl font-medium text-red-600">삭제</button>
@@ -527,14 +560,15 @@ async function renderDetail(id, isCurrent) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'back') goBack();
     if (act === 'show') showOnMap(p);
-    if (act === 'when') {
-      const here = currentHash;
-      editSeason(p.id, () => { if (currentHash === here) renderDetail(p.id, () => currentHash === here); });
-    }
+    const here = currentHash;
+    const again = () => { if (currentHash === here) renderDetail(p.id, () => currentHash === here); };
+    if (act === 'when') editSeason(p.id, again);
+    if (act === 'visits') editVisits(p.id, again);
+    if (act === 'want' && await patchPlace(p.id, { preset: false })) { renderMarkers(); toast('가고 싶은 곳에 담았어요'); again(); }
     if (act === 'delete') {
       const used = coursesWithout(p.id);
       const note = used.length ? ` 코스 '${used[0].name || '이름 없는 코스'}'${used.length > 1 ? ` 외 ${used.length - 1}개` : ''}에서도 빠져요.` : '';
-      const ok = await ask('이 기록을 삭제할까요?', `'${p.name}'의 내용과 사진이 지워지고 되돌릴 수 없어요.${note}`, [
+      const ok = await ask('이 기록을 삭제할까요?', `'${p.name}'${p.preset ? ' 기본 장소를 지워요. 설정에서 초기화하면 다시 생겨요.' : '의 내용과 사진이 지워지고 되돌릴 수 없어요.'}${note}`, [
         { label: '삭제', value: true, style: 'danger' }, { label: '취소', value: null }]);
       if (!ok) return;
       try {
@@ -556,6 +590,49 @@ function showOnMap(p, replace = false) {
   select(p.id);
   map.view(p.lat, p.lng, Math.max(map.zoom(), 15));
   if (replace) replaceHash('#map'); else location.hash = '#map';
+}
+
+/** 다녀온 날을 더하고 빼는 창. 누를 때마다 바로 저장한다 */
+function editVisits(id, done) {
+  const dlg = $('#dialog');
+  let changed = false;
+  dlg.innerHTML = `
+    <h2 id="dialog-title" class="text-lg font-semibold">다녀온 날</h2>
+    <form novalidate class="mt-4 flex gap-2">
+      <input name="day" type="date" max="${today()}" value="${today()}" aria-label="다녀온 날" class="h-12 min-w-0 flex-1 appearance-none ${inputCls}">
+      <button type="submit" class="h-12 shrink-0 rounded-xl bg-neutral-900 px-4 font-medium text-white">추가</button>
+    </form>
+    <p role="alert" class="mt-2 text-sm font-medium text-red-600"></p>
+    <ul class="mt-1 max-h-[38vh] divide-y divide-neutral-100 overflow-y-auto"></ul>
+    <button type="button" data-close class="mt-3 h-11 w-full rounded-xl bg-neutral-100 font-medium">완료</button>`;
+  const draw = () => {
+    const days = [...visitsOf(findPlace(id))].reverse();
+    $('ul', dlg).innerHTML = days.map((d) => `<li class="flex items-center justify-between"><span class="font-medium">${prettyDate(d)}</span>
+      <button type="button" data-drop="${d}" aria-label="${prettyDate(d)} 빼기" class="h-11 w-11 text-lg text-neutral-600">✕</button></li>`).join('')
+      || '<li class="py-6 text-center text-sm text-neutral-500">아직 적은 날이 없어요</li>';
+  };
+  const save = async (days) => {
+    if (!await patchPlace(id, withVisits(days))) return;
+    changed = true;
+    draw();
+  };
+  draw();
+  $('form', dlg).onsubmit = (e) => {
+    e.preventDefault();
+    const day = e.target.day.value;
+    const days = visitsOf(findPlace(id));
+    const error = !day ? '날짜를 골라 주세요.' : day > today() ? '오늘까지만 고를 수 있어요.' : days.includes(day) ? '이미 적은 날이에요.' : '';
+    $('[role=alert]', dlg).textContent = error;
+    if (!error) save([...days, day]);
+  };
+  dlg.oncancel = null;
+  dlg.onclick = (e) => {
+    const drop = e.target.closest('[data-drop]')?.dataset.drop;
+    if (drop) save(visitsOf(findPlace(id)).filter((d) => d !== drop));
+    if (e.target.closest('[data-close]')) dlg.close();
+  };
+  dlg.onclose = () => { if (dlg.open) return; dlg.onclose = null; if (changed) done(); };
+  dlg.showModal();
 }
 
 /* ---------- 추가 / 수정 ---------- */
@@ -684,7 +761,7 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
       </div>
 
       <div id="visited-fields" class="flex flex-col gap-6">
-        <label class="flex flex-col gap-2"><span class="text-sm font-medium">방문일 (선택)</span>
+        <label class="flex flex-col gap-2"><span class="text-sm font-medium">${base && visitsOf(base).length > 1 ? '가장 최근에 간 날' : '방문일 (선택)'}</span>
           <input name="date" type="date" max="${today()}" value="${esc(base?.status === 'visited' ? base.date : today())}" class="h-12 appearance-none ${inputCls}"></label>
         <div class="flex flex-col gap-2"><span class="text-sm font-medium">평점 (선택)</span><div id="rating" class="grid grid-cols-5 gap-1.5"></div></div>
         <label class="flex h-11 items-center gap-3"><input name="revisit" type="checkbox" ${base?.revisit ? 'checked' : ''} class="h-5 w-5 accent-neutral-900"><span>또 가고 싶어요</span></label>
@@ -1071,7 +1148,7 @@ async function saveForm(form) {
       category: d.category,
       status: d.status,
       region: tidyRegion(form.region.value),
-      date: visited ? form.date.value : '',
+      ...withVisits(visited ? [...(d.base ? visitsOf(d.base).slice(0, -1) : []), form.date.value] : []),
       rating: visited ? d.rating : 0,
       revisit: visited && form.revisit.checked,
       fav: d.base?.fav === true,
@@ -1101,6 +1178,7 @@ async function saveForm(form) {
     d.dirty = false;
     protectStorage();
     await reload();
+    await dropTwins();
     toast(course ? '코스에 담았어요' : '저장했어요');
     if (course) leaveTo(`#course-edit/${course.id}`); else if (d.base) leaveTo(`#detail/${place.id}`); else showOnMap(place, true);
   } catch (err) {
@@ -1143,7 +1221,7 @@ function renderSettings() {
           ${Object.entries(CATS).map(([k, c]) => `<div class="flex items-center justify-between py-3">
             <dt class="flex items-center gap-2"><span class="h-2 w-2 rounded-full" style="background:${c.color}"></span>${c.label}</dt>
             <dd class="font-semibold">${visited.filter((p) => p.category === k).length}</dd></div>`).join('')}
-          <div class="flex items-center justify-between py-3"><dt>가고 싶은 곳</dt><dd class="font-semibold">${places.length - visited.length}</dd></div>
+          <div class="flex items-center justify-between py-3"><dt>가고 싶은 곳</dt><dd class="font-semibold">${places.filter((p) => isWish(p) && !p.preset).length}</dd></div>
           <div class="flex items-center justify-between py-3"><dt>다녀온 코스</dt><dd class="font-semibold">${courses.filter((c) => c.status === 'done').length}</dd></div>
         </dl>
       </section>
@@ -1176,9 +1254,21 @@ function renderSettings() {
         <h2 class="mb-3 text-lg font-bold">지도 모양</h2>
         ${segment('tiles', Object.entries(MAP_STYLES).filter(([k]) => k !== 'kakao' || kakaoKey()), mapStyle())}
       </section>
+      <section>
+        <h2 class="text-lg font-bold">기본 장소</h2>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">전국 유명 축제와 관광지 ${places.filter((p) => p.preset).length}곳이 흰 핀으로 들어 있어요. 장소를 열어 하나씩 지울 수도 있어요. 축제 날짜는 해마다 달라서 가기 전에 확인하세요.</p>
+        <button type="button" data-act="clear-spots" ${places.some((p) => p.preset) ? '' : 'disabled'} class="mt-3 h-12 w-full rounded-xl bg-neutral-100 font-medium disabled:opacity-40">기본 장소만 모두 지우기</button>
+      </section>
+      <section>
+        <h2 class="text-lg font-bold">초기화</h2>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">내 기록과 코스, 사진을 모두 지우고 기본 장소를 처음 상태로 다시 깔아요.</p>
+        <button type="button" data-act="reset" class="mt-3 h-12 w-full rounded-xl font-medium text-red-600 ring-1 ring-red-200">초기화</button>
+      </section>
     </div>`;
   el.onclick = async (e) => {
     if (e.target.closest('[data-act="unrate"]')) { clearMiddleRatings(); return; }
+    if (e.target.closest('[data-act="clear-spots"]')) { clearSpots(); return; }
+    if (e.target.closest('[data-act="reset"]')) { resetAll(); return; }
     const btn = e.target.closest('[data-act="export"]');
     if (!btn) return;
     btn.disabled = true;
@@ -1199,6 +1289,103 @@ function renderSettings() {
   };
 }
 
+/* ---------- 기본 장소와 초기화 ---------- */
+/** 이미 기록한 곳과 같은 기본 장소인지 */
+function isTwin(mine, spot) {
+  const [a, b] = [plain(mine.name), plain(spot.name)];
+  const gap = metersBetween(mine, spot);
+  if (a === b) return gap < 3000;
+  if (!['travel', 'festival', 'play', 'etc'].includes(mine.category) || !(a.includes(b) || b.includes(a))) return false; // '경복궁 카페'를 경복궁으로 보지 않는다
+  return gap < (Math.min(a.length, b.length) / Math.max(a.length, b.length) >= 0.6 ? 2000 : 300);
+}
+/** 없는 기본 장소를 넣는다. 이미 기록한 곳은 건너뛴다 */
+async function addSpots() {
+  const fresh = spotPlaces().filter((s) => !findPlace(s.id) && !places.some((p) => !p.preset && isTwin(p, s)));
+  await tx('readwrite', (store) => { fresh.forEach((p) => store.put(p)); });
+  await reload();
+  return fresh.length;
+}
+const inCourse = (id) => courses.some((c) => c.days.flat().includes(id));
+async function removeSpots(list) {
+  if (!list.length) return;
+  await tx('readwrite', (store) => { list.forEach((p) => store.delete(p.id)); });
+  await reload();
+}
+/** 같은 곳을 직접 기록했으면 손대지 않은 기본 장소는 치운다 */
+const dropTwins = () => removeSpots(places.filter((s) => s.preset && !s.updatedAt && !inCourse(s.id) && places.some((p) => !p.preset && isTwin(p, s))));
+
+async function clearSpots() {
+  const list = places.filter((p) => p.preset && !inCourse(p.id));
+  const kept = places.filter((p) => p.preset).length - list.length;
+  if (!list.length) { toast('남은 기본 장소는 모두 코스에 담겨 있어요'); return; }
+  const ok = await ask(`기본 장소 ${list.length}곳을 지울까요?`, `내 기록은 그대로예요.${kept ? ` 코스에 담은 ${kept}곳은 남겨요.` : ''} 기본 장소는 초기화할 때만 다시 생겨요.`, [
+    { label: '지우기', value: true, style: 'danger' }, { label: '취소', value: null }]);
+  if (!ok) return;
+  try {
+    await removeSpots(list);
+    if (currentHash === '#settings') renderSettings();
+    toast('기본 장소를 지웠어요');
+  } catch (err) { saveError(err); }
+}
+
+/** 두 번째 확인. 글자를 직접 적어야 버튼이 켜진다 */
+function confirmReset() {
+  const dlg = $('#dialog');
+  dlg.innerHTML = `
+    <form novalidate>
+      <h2 id="dialog-title" class="text-lg font-semibold">정말 초기화할까요?</h2>
+      <p class="mt-2 text-sm leading-relaxed text-neutral-600">되돌릴 수 없어요. 계속하려면 아래 칸에 <b>초기화</b>라고 적어 주세요.</p>
+      <input name="word" autocomplete="off" aria-label="초기화라고 적기" placeholder="초기화" class="mt-4 h-12 ${inputCls}">
+      <div class="mt-4 flex flex-col gap-2">
+        <button type="submit" disabled class="h-11 rounded-xl bg-red-600 font-medium text-white disabled:opacity-30">모두 지우고 초기화</button>
+        <button type="button" data-close class="h-11 rounded-xl bg-neutral-100 font-medium">취소</button>
+      </div>
+    </form>`;
+  return new Promise((resolve) => {
+    const form = $('form', dlg);
+    const typed = () => form.word.value.trim() === '초기화';
+    let ok = false;
+    form.oninput = () => { $('[type=submit]', form).disabled = !typed(); };
+    form.onsubmit = (e) => { e.preventDefault(); if (typed()) { ok = true; dlg.close(); } };
+    dlg.oncancel = null;
+    dlg.onclick = (e) => { if (e.target.closest('[data-close]')) dlg.close(); };
+    dlg.onclose = () => { if (dlg.open) return; dlg.onclose = null; resolve(ok); }; // 앞 창이 닫힌 신호가 늦게 올 수 있다
+    dlg.showModal();
+  });
+}
+async function resetAll() {
+  const mine = places.filter((p) => !p.preset).length;
+  const first = await ask('모두 초기화할까요?', `내 기록 ${mine}곳과 코스 ${courses.length}개, 사진이 모두 지워지고 되돌릴 수 없어요. 기본 장소는 처음 상태로 다시 깔려요.`, [
+    ...(mine || courses.length ? [{ label: '백업 먼저 하기', value: 'backup', style: 'primary' }] : []),
+    { label: '초기화 계속하기', value: 'go', style: 'danger' }, { label: '취소', value: null }]);
+  if (first === 'backup') {
+    try { await exportBackup(); } catch (err) { console.error(err); toast('백업 파일을 만들지 못했어요'); }
+    if (currentHash === '#settings') renderSettings();
+    return;
+  }
+  if (first !== 'go' || !await confirmReset()) return;
+  try {
+    const fresh = spotPlaces();
+    await tx('readwrite', (store, photoStore, courseStore) => {
+      store.clear(); photoStore.clear(); courseStore.clear();
+      fresh.forEach((p) => store.put(p));
+    });
+    ['filter', 'lastBackup', 'remindedAt', 'roads'].forEach((k) => prefs.set(k, ''));
+    prefs.set('spots', '1');
+    roadCache = null;
+    roadLines.clear();
+    pickRoads.clear();
+    pendingDraft = null;
+    selectedId = null;
+    listScroll = seasonScroll = 0;
+    $('#q').value = $('#region').value = '';
+    await reload();
+    setFilter('all');
+    fitAll();
+    if (currentHash === '#settings') renderSettings();
+    toast(`초기화했어요. 기본 장소 ${fresh.length}곳을 깔았어요.`);
+  } catch (err) { saveError(err); }
+}
 async function clearMiddleRatings() {
   const list = places.filter((p) => p.rating === 3);
   const ok = await ask(`'쏘쏘' ${list.length}곳을 평점 없음으로 바꿀까요?`, '직접 쏘쏘를 준 곳도 함께 바뀌고, 되돌릴 수 없어요. 다른 평점은 그대로예요.', [
@@ -1243,7 +1430,7 @@ async function saveKakaoKey(form) {
 async function exportBackup() {
   const startedAt = Date.now();
   // 사진이 많아도 거대한 문자열 하나를 만들지 않도록 조각으로 이어 붙인다
-  const parts = [`{"app":"${BACKUP_APP}","version":1,"exportedAt":"${new Date().toISOString()}","places":[`];
+  const parts = [`{"app":"${BACKUP_APP}","version":1,"spots":1,"exportedAt":"${new Date().toISOString()}","places":[`];
   for (const [i, p] of places.entries()) {
     const photos = [];
     for (const ph of await loadPhotos(p.photos)) photos.push(await toDataURL(ph.blob));
@@ -1279,13 +1466,15 @@ function cleanPlace(r) {
   if (!name || !okPos || !Object.hasOwn(CATS, r.category)) return null;
   const wish = r.status === 'wish';
   const time = (v) => (Number.isFinite(v) ? v : Date.now());
+  const isDay = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
   const place = {
     id: /^[a-z0-9]{1,40}$/.test(r.id) ? r.id : uid(),
     name,
     category: r.category,
     status: wish ? 'wish' : 'visited',
     region: tidyRegion(str(r.region, 20)),
-    date: !wish && /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : '',
+    preset: wish && r.preset === true,
+    ...withVisits(wish ? [] : [...(Array.isArray(r.visits) ? r.visits.slice(0, 500) : []), r.date].filter(isDay)),
     rating: wish ? 0 : Math.min(5, Math.max(0, Math.round(r.rating) || 0)),
     revisit: !wish && r.revisit === true,
     ...cleanSeason(r),
@@ -1311,11 +1500,13 @@ function dataURLToBlob(url) {
 async function importBackup(file) {
   let incoming;
   let rawCourses;
+  let hasSpots;
   let skipped = 0;
   try {
     const data = JSON.parse(await file.text());
     if (data.app !== BACKUP_APP || !Array.isArray(data.places)) throw new Error('format');
     incoming = new Map();
+    hasSpots = Boolean(data.spots); // 기본 장소가 생기기 전의 백업에는 없다
     rawCourses = Array.isArray(data.courses) ? data.courses : []; // 코스 기능 이전의 백업에는 없다
     for (const raw of data.places) {
       const place = cleanPlace(raw);
@@ -1333,10 +1524,12 @@ async function importBackup(file) {
   }
   if (!incoming.size) { toast('불러올 기록이 없어요'); return; }
 
+  const mine = places.filter((p) => !p.preset).length;
+  const found = [...incoming.values()].filter(({ place }) => !place.preset).length;
   let mode = 'merge';
-  if (places.length || courses.length) {
-    mode = await ask(`백업에서 ${incoming.size}곳을 찾았어요`,
-      `합치기는 지금 기록에 더하고, 같은 기록은 최근에 수정한 쪽을 남겨요. 전체 교체는 지금 있는 ${places.length}곳과 코스를 모두 지우고 되돌릴 수 없어요.`, [
+  if (mine || courses.length) {
+    mode = await ask(`백업에서 내 기록 ${found}곳을 찾았어요`,
+      `합치기는 지금 기록에 더하고, 같은 기록은 최근에 수정한 쪽을 남겨요. 전체 교체는 지금 있는 ${mine}곳과 코스를 모두 지우고 되돌릴 수 없어요.`, [
         { label: '합치기', value: 'merge', style: 'primary' },
         { label: '전체 교체', value: 'replace', style: 'danger' },
         { label: '취소', value: null }]);
@@ -1344,6 +1537,10 @@ async function importBackup(file) {
   }
   try {
     let count = 0;
+    if (mode === 'merge') { // 지운 기본 장소가 백업 때문에 되살아나지 않게 한다. 코스에 담긴 것은 남긴다
+      const used = new Set(rawCourses.flatMap((c) => (Array.isArray(c?.days) ? c.days.flat() : [])));
+      for (const [id, { place }] of incoming) if (place.preset && !place.updatedAt && !used.has(id)) incoming.delete(id);
+    }
     const knows = (id) => incoming.has(id) || (mode === 'merge' && Boolean(findPlace(id)));
     const newCourses = rawCourses.map((r) => cleanCourse(r, knows)).filter(Boolean)
       .filter((c) => mode === 'replace' || !(findCourse(c.id)?.updatedAt >= c.updatedAt));
@@ -1356,11 +1553,13 @@ async function importBackup(file) {
         mine?.photos.forEach((id) => photoStore.delete(id));
         store.put(place);
         photos.forEach((p) => photoStore.put(p));
-        count++;
+        if (!place.preset) count++;
       }
     });
     protectStorage();
     await reload();
+    if (mode === 'replace' && !hasSpots) await addSpots();
+    await dropTwins();
     fitAll();
     if (location.hash === '#settings') renderSettings();
     toast(`${count}곳${newCourses.length ? `과 코스 ${newCourses.length}개` : ''}를 불러왔어요${skipped ? ` (잘못된 항목 ${skipped}개 제외)` : ''}`);
@@ -1447,12 +1646,13 @@ async function onHashChange() {
 }
 
 /* ---------- 시작 ---------- */
+const KEPT_FILTERS = ['mine', 'spot', 'fav'];
 async function start() {
   $('#btn-locate').innerHTML = icon('locate');
   renderChips();
   renderTabs('map');
   // 휴대폰에 남은 예전 index.html과 섞여도 시작되게 한다
-  for (const [ready, file] of [[typeof createMap === 'function', 'maps.js'], [typeof renderSeason === 'function', 'seasons.js']]) {
+  for (const [ready, file] of [[typeof createMap === 'function', 'maps.js'], [typeof renderSeason === 'function', 'seasons.js'], [typeof spotPlaces === 'function', 'spots.js']]) {
     if (ready) continue;
     await new Promise((resolve, reject) => {
       const s = document.createElement('script');
@@ -1469,7 +1669,7 @@ async function start() {
     const chip = e.target.closest('[data-filter]');
     if (!chip) return;
     setFilter(chip.dataset.filter);
-    prefs.set('filter', filter === 'fav' ? 'fav' : ''); // 주요 장소만 보던 것은 다음에 열 때도 이어진다
+    prefs.set('filter', KEPT_FILTERS.includes(filter) ? filter : ''); // 내 기록이나 주요 장소만 보던 것은 다음에 열 때도 이어진다
     if (filter === 'fav' && !places.some((p) => p.fav)) toast('목록에서 별을 누르면 주요 장소가 돼요');
   });
   $('#list').onclick = (e) => { const star = e.target.closest('[data-fav]'); if (star) toggleFav(star); };
@@ -1495,7 +1695,18 @@ async function start() {
       await tx('readwrite', (store) => { moved.forEach((p) => store.put(p)); });
       await reload();
     }
-    if (prefs.get('filter', '') === 'fav' && places.some((p) => p.fav)) { filter = 'fav'; renderChips(); renderMarkers(); }
+    if (!prefs.get('spots', '')) { // 처음 한 번만. 지운 기본 장소는 초기화할 때까지 다시 넣지 않는다
+      const added = await addSpots();
+      prefs.set('spots', '1');
+      toast(`전국 유명 축제와 관광지 ${added}곳을 넣었어요`);
+    }
+    const kept = prefs.get('filter', '');
+    if (KEPT_FILTERS.includes(kept)) {
+      filter = kept;
+      if (!places.some(matches)) filter = 'all';
+      renderChips();
+      renderMarkers();
+    }
     fitAll();
   } catch (err) {
     console.error(err);
