@@ -2,11 +2,18 @@
 
 /* ---------- 상수 ---------- */
 const CATS = {
-  travel: { label: '여행지', color: '#2563eb', text: 'text-travel' },
-  food: { label: '맛집', color: '#f97316', text: 'text-food' },
-  cafe: { label: '카페', color: '#16a34a', text: 'text-cafe' },
+  travel: { label: '여행지', color: '#2563eb' },
+  festival: { label: '축제장', color: '#db2777' },
+  stay: { label: '숙소', color: '#7c3aed' },
+  food: { label: '식당', color: '#f97316' },
+  cafe: { label: '카페', color: '#16a34a' },
+  shop: { label: '쇼핑', color: '#0891b2' },
+  play: { label: '체험', color: '#dc2626' },
+  etc: { label: '기타', color: '#525252' },
 };
-const FILTERS = { all: '전체', travel: '여행지', food: '맛집', cafe: '카페', again: '찜/재방문' };
+const FILTERS = { all: '전체', ...Object.fromEntries(Object.entries(CATS).map(([k, c]) => [k, c.label])), again: '찜/재방문' };
+// 저장값은 예전 별점과 같은 1~5라서 이전 기록과 백업이 그대로 이어진다
+const RATINGS = { 5: '강력추천', 4: '추천', 3: '쏘쏘', 2: '그저그래', 1: '비추천' };
 // CARTO Positron은 API 키가 필요해져서, 같은 OSM 타일을 CSS로 연하게 만든 모양을 대신 제공한다
 const TILES = {
   osm: { label: '기본', className: '' },
@@ -43,8 +50,7 @@ const ICON_PATHS = {
 };
 const icon = (name, cls = 'h-6 w-6') =>
   `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
-const stars = (n) => !n ? '<span class="whitespace-nowrap text-sm text-neutral-500">평점 없음</span>' :
-  `<span class="whitespace-nowrap text-amber-500" role="img" aria-label="평점 ${n}점">${'★'.repeat(n)}<span class="text-neutral-200">${'★'.repeat(5 - n)}</span></span>`;
+const ratingLabel = (n) => `<span class="whitespace-nowrap ${!n ? 'text-neutral-500' : n > 3 ? 'font-semibold text-neutral-900' : 'font-medium text-neutral-600'}">${RATINGS[n] || '평점 없음'}</span>`;
 
 let toastTimer;
 function toast(msg) {
@@ -125,6 +131,14 @@ let places = [];
 let filter = 'all';
 let selectedId = null;
 const findPlace = (id) => places.find((p) => p.id === id);
+/** 네이버에서 옮긴 뒤 한 번도 고치지 않은 '여행지'는 이름을 보고 새 카테고리로 나눈다 */
+function sortImported(p) {
+  if (p.category !== 'travel' || !p.id.startsWith('nv') || p.updatedAt - p.createdAt > 3000) return p.category;
+  if (/축제/.test(p.name)) return 'festival';
+  if (/호텔|리조트|펜션|빌리지|캠핑장|캠프타운/.test(p.name)) return 'stay';
+  if (/시장$|아울렛|이케아/.test(p.name)) return 'shop';
+  return 'travel';
+}
 const matches = (p) =>
   filter === 'all' || (filter === 'again' ? isWish(p) || p.revisit : p.category === filter);
 
@@ -215,7 +229,7 @@ function placeSummary(p) {
   const c = CATS[p.category];
   const thumb = p.thumb
     ? `<img src="${esc(p.thumb)}" alt="" class="h-16 w-16 shrink-0 rounded-xl object-cover">`
-    : `<span class="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-neutral-100 text-sm font-medium ${c.text}">${c.label}</span>`;
+    : `<span class="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-neutral-100 text-sm font-medium" style="color:${c.color}">${c.label}</span>`;
   const meta = [p.region, isWish(p) ? '' : prettyDate(p.date)].filter(Boolean).map(esc).join(' · ');
   return `${thumb}
     <span class="min-w-0 flex-1">
@@ -224,7 +238,7 @@ function placeSummary(p) {
         <span class="truncate font-semibold">${esc(p.name)}</span>
       </span>
       <span class="mt-0.5 flex items-center gap-2 text-sm text-neutral-500">
-        ${isWish(p) ? '<span class="font-medium text-neutral-700">가고 싶은 곳</span>' : stars(p.rating)}
+        ${isWish(p) ? '<span class="font-medium text-neutral-700">가고 싶은 곳</span>' : ratingLabel(p.rating)}
         <span class="truncate">${meta}</span>
       </span>
       ${p.summary ? `<span class="mt-0.5 block truncate text-sm text-neutral-600">${esc(p.summary)}</span>` : ''}
@@ -299,11 +313,11 @@ async function renderDetail(id, isCurrent) {
     ${photos.length ? `<div class="no-bar flex snap-x snap-mandatory gap-2 overflow-x-auto px-4">
       ${photos.map((ph, i) => `<img src="${photoUrl(ph.blob)}" alt="${esc(p.name)} 사진 ${i + 1}" class="aspect-[4/3] snap-center rounded-2xl bg-neutral-100 object-contain ${photos.length > 1 ? 'w-[88%] shrink-0' : 'w-full'}">`).join('')}</div>` : ''}
     <div class="px-4 pb-10 pt-5">
-      <p class="text-sm font-medium ${c.text}">${c.label}${p.region ? ` <span class="text-neutral-500">· ${esc(p.region)}</span>` : ''}</p>
+      <p class="text-sm font-medium" style="color:${c.color}">${c.label}${p.region ? ` <span class="text-neutral-500">· ${esc(p.region)}</span>` : ''}</p>
       <h1 class="mt-1 break-words text-2xl font-bold">${esc(p.name)}</h1>
       ${isWish(p)
         ? '<p class="mt-2 text-neutral-600">아직 안 가본, 가고 싶은 곳</p>'
-        : `<p class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"><span class="text-xl">${stars(p.rating)}</span>${p.date ? `<span class="text-sm text-neutral-500">${prettyDate(p.date)} 방문</span>` : ''}</p>
+        : `<p class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"><span class="text-lg">${ratingLabel(p.rating)}</span>${p.date ? `<span class="text-sm text-neutral-500">${prettyDate(p.date)} 방문</span>` : ''}</p>
            ${p.revisit ? '<p class="mt-2 text-sm font-medium text-neutral-700">또 가고 싶어요</p>' : ''}`}
       ${p.summary ? `<p class="mt-5 break-words text-lg leading-relaxed">${esc(p.summary)}</p>` : ''}
       ${p.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(p.memo)}</p>` : ''}
@@ -346,8 +360,8 @@ let draft = null; // { base, lat, lng, status, category, rating, photos, dirty, 
 let pickMap;
 let pickMarker;
 
-const segment = (name, options, value) => `
-  <div class="grid gap-2" style="grid-template-columns:repeat(${options.length},minmax(0,1fr))" role="radiogroup">
+const segment = (name, options, value, cols = options.length) => `
+  <div class="grid gap-2" style="grid-template-columns:repeat(${cols},minmax(0,1fr))" role="radiogroup">
     ${options.map(([v, label]) => `<label class="cursor-pointer">
       <input type="radio" name="${name}" value="${v}" ${v === value ? 'checked' : ''} class="peer sr-only">
       <span class="flex h-11 items-center justify-center rounded-xl bg-neutral-100 text-sm font-medium text-neutral-600 peer-checked:bg-neutral-900 peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-neutral-400">${label}</span>
@@ -402,7 +416,7 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
         <input name="name" maxlength="60" autocomplete="off" value="${esc(base?.name)}" class="h-12 ${inputCls}"></label>
 
       <div class="flex flex-col gap-2"><span class="text-sm font-medium">카테고리</span>
-        ${segment('category', Object.entries(CATS).map(([k, c]) => [k, c.label]), draft.category)}</div>
+        ${segment('category', Object.entries(CATS).map(([k, c]) => [k, c.label]), draft.category, 4)}</div>
 
       <div class="flex flex-col gap-2">
         <label class="flex flex-col gap-2"><span class="text-sm font-medium">지역</span>
@@ -413,7 +427,7 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
       <div id="visited-fields" class="flex flex-col gap-6">
         <label class="flex flex-col gap-2"><span class="text-sm font-medium">방문일 (선택)</span>
           <input name="date" type="date" max="${today()}" value="${esc(base?.status === 'visited' ? base.date : today())}" class="h-12 appearance-none ${inputCls}"></label>
-        <div class="flex flex-col gap-1"><span class="text-sm font-medium">평점 (선택)</span><div id="rating" class="-ml-2 flex"></div></div>
+        <div class="flex flex-col gap-2"><span class="text-sm font-medium">평점 (선택)</span><div id="rating" class="grid grid-cols-5 gap-1.5"></div></div>
         <label class="flex h-11 items-center gap-3"><input name="revisit" type="checkbox" ${base?.revisit ? 'checked' : ''} class="h-5 w-5 accent-neutral-900"><span>또 가고 싶어요</span></label>
       </div>
 
@@ -457,7 +471,7 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
     if (act === 'here') useCurrentLocation(btn);
     if (act === 'cancel') goBack();
     if (region) { form.region.value = region; draft.dirty = true; }
-    if (star) { draft.rating = draft.rating === Number(star) ? 0 : Number(star); // 같은 별을 다시 누르면 지움
+    if (star) { draft.rating = draft.rating === Number(star) ? 0 : Number(star); // 같은 평점을 다시 누르면 지움
       draft.dirty = true; renderRating(); }
     if (remove) { draft.photos = draft.photos.filter((p) => p.id !== remove); draft.dirty = true; renderDraftPhotos(); }
     if (result) pickResult(searchResults[result], form);
@@ -511,7 +525,6 @@ async function useCurrentLocation(btn) {
 
 let searchResults = []; // { r: 검색 결과, approx: 번지까지 일치하지 않음 }
 let lastSearch = 0;
-const AREA = ['highway', 'place', 'boundary', 'landuse', 'natural'];
 
 /** 우편번호, 괄호, 층/호수는 지도 검색을 방해하므로 뺀다 */
 const cleanQuery = (q) => q
@@ -551,7 +564,7 @@ async function searchPlace() {
     }
     const shortened = used < words.length;
     searchResults = found.map((r) => ({
-      r, isAddress: Boolean(number), approx: shortened || Boolean(number && r.address?.house_number !== number),
+      r, q, isAddress: Boolean(number), approx: shortened || Boolean(number && r.address?.house_number !== number),
     }));
     box.innerHTML = found.length
       ? `<ul class="divide-y divide-neutral-100 rounded-xl ring-1 ring-neutral-200">${searchResults.map(({ r, approx }, i) => `
@@ -570,22 +583,28 @@ function shortAddress(r) {
   if (r.address?.country_code !== 'kr') return r.display_name;
   return parts.filter((p) => p !== '대한민국' && !/^\d{5}$/.test(p)).reverse().join(' ');
 }
-function pickResult({ r, approx, isAddress }, form) {
+function pickResult({ r, q, approx, isAddress }, form) {
   setPos(Number(r.lat), Number(r.lon), approx ? 16 : 17, approx);
   const a = r.address || {};
   const region = a.city || a.town || a.county || a.province || a.state || '';
-  // 도로나 동네 이름이 장소명으로 들어가지 않게, 가게/명소를 이름으로 찾았을 때만 채운다
-  if (!form.elements.name.value && r.name && !approx && !isAddress && !AREA.includes(r.category)) form.elements.name.value = r.name.slice(0, 60);
-  if (!form.region.value) form.region.value = region.replace(/(특별자치시|특별자치도|특별시|광역시|시|군)$/, '').slice(0, 20);
+  // 번지로 찾았을 때는 도로 이름이 장소명이 되지 않게 비워 둔다. 근처만 찾았으면 입력한 이름을 쓴다
+  const road = isAddress && (approx || r.category === 'highway' || r.category === 'boundary');
+  autoFill(form.elements.name, road ? '' : approx ? q : r.name || '', 60);
+  autoFill(form.elements.region, region.replace(/(특별자치시|특별자치도|특별시|광역시|시|군)$/, ''), 20);
   $('#place-results').innerHTML = '';
+}
+/** 비어 있거나 지난 검색이 채운 값만 바꾼다. 직접 쓴 글은 그대로 둔다 */
+function autoFill(input, value, max) {
+  if (input.value.trim() && input.value !== input.dataset.auto) return;
+  input.value = input.dataset.auto = value.slice(0, max);
 }
 function renderStatus() {
   $('#visited-fields').style.display = draft.status === 'wish' ? 'none' : '';
 }
 function renderRating() {
-  $('#rating').innerHTML = [1, 2, 3, 4, 5].map((n) => `
-    <button type="button" data-star="${n}" aria-label="${n}점" aria-pressed="${draft.rating === n}"
-      class="h-12 w-12 text-3xl leading-none ${n <= draft.rating ? 'text-amber-500' : 'text-neutral-200'}">★</button>`).join('');
+  $('#rating').innerHTML = [5, 4, 3, 2, 1].map((n) => `
+    <button type="button" data-star="${n}" aria-pressed="${draft.rating === n}"
+      class="h-11 whitespace-nowrap rounded-xl text-[13px] font-medium ${n === draft.rating ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'}">${RATINGS[n]}</button>`).join('');
 }
 function renderDraftPhotos() {
   $('#photos').innerHTML = draft.photos.map((p, i) => `
@@ -797,7 +816,7 @@ function cleanPlace(r) {
   if (!name || !okPos || !Object.hasOwn(CATS, r.category)) return null;
   const wish = r.status === 'wish';
   const time = (v) => (Number.isFinite(v) ? v : Date.now());
-  return {
+  const place = {
     id: /^[a-z0-9]{1,40}$/.test(r.id) ? r.id : uid(),
     name,
     category: r.category,
@@ -815,6 +834,8 @@ function cleanPlace(r) {
     createdAt: time(r.createdAt),
     updatedAt: time(r.updatedAt),
   };
+  place.category = sortImported(place);
+  return place;
 }
 function dataURLToBlob(url) {
   const [head, body] = url.split(',');
@@ -961,6 +982,11 @@ async function start() {
   try {
     db = await openDB();
     await reload();
+    const moved = places.filter((p) => sortImported(p) !== p.category).map((p) => ({ ...p, category: sortImported(p) }));
+    if (moved.length) {
+      await tx('readwrite', (store) => { moved.forEach((p) => store.put(p)); });
+      await reload();
+    }
     fitAll();
   } catch (err) {
     console.error(err);

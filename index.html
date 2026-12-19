@@ -16,11 +16,6 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script>
-    tailwind.config = {
-      theme: { extend: { colors: { travel: '#2563eb', food: '#f97316', cafe: '#16a34a' } } }
-    };
-  </script>
   <style>
     html, body { height: 100%; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
     /* 지도 크기에 필요한 레이아웃은 Tailwind(실행 중 생성)를 기다리지 않도록 직접 지정 */
@@ -69,7 +64,7 @@
             <select id="sort" aria-label="정렬"
                     class="h-11 rounded-xl bg-neutral-100 px-3 text-base outline-none focus:ring-2 focus:ring-neutral-900">
               <option value="date">최신순</option>
-              <option value="rating">평점순</option>
+              <option value="rating">추천순</option>
             </select>
           </div>
           <div data-chips class="no-bar flex gap-2 overflow-x-auto px-4 py-3"></div>
