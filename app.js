@@ -15,7 +15,7 @@ const FILTERS = { all: '전체', ...Object.fromEntries(Object.entries(CATS).map(
 // 저장값은 예전 별점과 같은 1~5라서 이전 기록과 백업이 그대로 이어진다
 const RATINGS = { 5: '강력추천', 4: '추천', 3: '쏘쏘', 2: '그저그래', 1: '비추천' };
 // 카카오 JavaScript 키. 등록한 주소에서만 작동하는 공개용 키이며, 설정 화면에 넣은 키가 있으면 그것을 쓴다
-const KAKAO_KEY = '';
+const KAKAO_KEY = '72576784ed1bc3d7ef989e0d09c8e3c4';
 const KOREA = { center: [36.2, 127.9], zoom: 7 };
 const MAX_PHOTOS = 5;
 const PHOTO_SIZE = 1280;
@@ -808,8 +808,8 @@ function renderSettings() {
       </section>
       <section>
         <h2 class="text-lg font-bold">카카오맵</h2>
-        <p class="mt-1 text-sm leading-relaxed text-neutral-600">${kakaoKey() ? '켜져 있어요. 장소 검색과 배경 지도에 카카오맵을 써요.' : '카카오 JavaScript 키를 넣으면 식당, 카페, 숙소까지 카카오맵의 장소로 찾아요.'}</p>
-        <form id="kakao-form" class="mt-3 flex gap-2">
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">${window.kakao?.maps?.Map ? '켜져 있어요. 장소 검색과 배경 지도에 카카오맵을 써요.' : KAKAO_KEY ? '지금은 카카오에 연결되지 않아 기본 지도와 검색을 쓰고 있어요. 인터넷 연결을 확인하고 앱을 다시 열어 주세요.' : '카카오 JavaScript 키를 넣으면 식당, 카페, 숙소까지 카카오맵의 장소로 찾아요.'}</p>
+        <form id="kakao-form" ${KAKAO_KEY ? 'hidden' : ''} class="mt-3 gap-2 ${KAKAO_KEY ? '' : 'flex'}">
           <input name="key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="JavaScript 키" aria-label="카카오 JavaScript 키" value="${esc(prefs.get('kakaoKey', ''))}" class="h-11 min-w-0 flex-1 ${inputCls}">
           <button type="submit" class="h-11 shrink-0 rounded-xl bg-neutral-900 px-4 font-medium text-white disabled:opacity-40">저장</button>
         </form>
