@@ -176,14 +176,53 @@ async function initMap() {
   markers.clear();
   map = createMap('map', at.lat, at.lng, at.zoom);
   map.onTap(() => select(null));
+  map.onZoom(drawPins);
 }
-function renderMarkers() {
+const CLUSTER_PX = 44; // 화면에서 이보다 가까운 핀은 하나로 묶는다
+/** 지금 확대 단계에서 겹치는 곳끼리 묶는다. 고른 곳은 늘 따로 보여 준다 */
+function groupPlaces(list, zoom) {
+  const scale = 256 * 2 ** zoom;
+  const groups = [];
+  for (const p of list) {
+    const sin = Math.sin(p.lat * Math.PI / 180);
+    const x = (p.lng / 360) * scale;
+    const y = (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * scale;
+    const near = p.id === selectedId ? null : groups.find((g) => !g.alone && Math.hypot(g.x - x, g.y - y) < CLUSTER_PX);
+    if (near) near.items.push(p); else groups.push({ x, y, items: [p], alone: p.id === selectedId });
+  }
+  return groups.map((g) => g.items);
+}
+function drawPins() {
   markers.forEach((m) => m.remove());
   markers.clear();
-  for (const p of places.filter(matches)) {
-    markers.set(p.id, map.pin(p.lat, p.lng, { ...pinShape(p.category, isWish(p), p.id === selectedId), title: p.name, onTap: () => select(p.id) }));
+  for (const items of groupPlaces(places.filter(matches), map.zoom())) {
+    const [p] = items;
+    if (items.length === 1) {
+      markers.set(p.id, map.pin(p.lat, p.lng, { ...pinShape(p.category, isWish(p), p.id === selectedId), title: p.name, onTap: () => select(p.id) }));
+      continue;
+    }
+    const middle = (key) => items.reduce((sum, i) => sum + i[key], 0) / items.length;
+    markers.set(`group-${p.id}`, map.pin(middle('lat'), middle('lng'), {
+      cls: 'cluster', html: `<span>${items.length}</span>`, title: `${items.length}곳 모여 있음`, round: true, onTap: () => openGroup(items),
+    }));
   }
-  if (!markers.has(selectedId)) selectedId = null;
+}
+/** 묶음을 누르면 나뉘어 보일 만큼 확대하고, 같은 자리라 나눌 수 없으면 목록으로 보여 준다 */
+function openGroup(items) {
+  select(null);
+  const before = map.zoom();
+  if (before < 17 && items.some((p) => metersBetween(p, items[0]) > 15)) {
+    map.fit(items, [140, 60, 80, 60], 17);
+    if (map.zoom() <= before) map.view(map.center().lat, map.center().lng, before + 1);
+    return;
+  }
+  mapHits = items.map((place) => ({ place }));
+  mapSearchNo++;
+  showHits();
+}
+function renderMarkers() {
+  if (!places.some((p) => p.id === selectedId && matches(p))) selectedId = null;
+  drawPins();
   renderCard();
 }
 function select(id) {
@@ -192,6 +231,7 @@ function select(id) {
   if (results) results.innerHTML = '';
   const prev = selectedId;
   selectedId = id;
+  if (id && !markers.has(id)) drawPins(); // 묶음 안에 있던 곳을 꺼내 보여 준다
   for (const key of [prev, id]) {
     const p = findPlace(key);
     if (!p || !markers.has(key)) continue;
@@ -235,17 +275,24 @@ function clearFound() {
   found?.pin.remove();
   found = null;
 }
+const showPanel = (html) => { $('#map-results').innerHTML = `<div class="max-h-[45vh] overflow-y-auto rounded-2xl bg-white shadow-lg">${html}</div>`; };
+function showHits() {
+  const row = (i, name, sub, tag) => `<li><button type="button" data-hit="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
+    <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(name)}</span>${tag ? `<span class="shrink-0 text-sm text-neutral-500">${tag}</span>` : ''}</span>
+    <span class="block truncate text-sm text-neutral-500">${esc(sub)}</span></button></li>`;
+  showPanel(`<ul class="divide-y divide-neutral-100">${mapHits.map(({ place: p, r }, i) => (p
+    ? row(i, p.name, [p.region, CATS[p.category].label].filter(Boolean).join(' · '), '내 기록')
+    : row(i, r.name, r.sub, r.approx ? '근처' : r.category ? CATS[r.category].label : ''))).join('')}</ul>`);
+}
 async function searchMap() {
   const input = $('#map-q');
-  const box = $('#map-results');
   const q = cleanQuery(input.value);
   if (!q) return;
   const no = ++mapSearchNo;
   const isCurrent = () => no === mapSearchNo;
-  const panel = (html) => { box.innerHTML = `<div class="max-h-[45vh] overflow-y-auto rounded-2xl bg-white shadow-lg">${html}</div>`; };
   input.blur(); // 키보드를 내려 결과가 보이게
   select(null);
-  panel('<p class="px-4 py-3 text-sm text-neutral-500">찾는 중…</p>');
+  showPanel('<p class="px-4 py-3 text-sm text-neutral-500">찾는 중…</p>');
   const plain = (s) => s.toLowerCase().replace(/\s/g, '');
   const mine = places.filter((p) => plain(p.name).includes(plain(q))).slice(0, 5).map((place) => ({ place }));
   let rows = [];
@@ -253,14 +300,8 @@ async function searchMap() {
   try { rows = await findPlaces(q, isCurrent, map.zoom() >= 12 ? map.center() : null); } catch (err) { console.error(err); failed = true; }
   if (!isCurrent()) return;
   mapHits = [...mine, ...rows.map((r) => ({ r }))];
-  const row = (i, name, sub, tag) => `<li><button type="button" data-hit="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
-    <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(name)}</span>${tag ? `<span class="shrink-0 text-sm text-neutral-500">${tag}</span>` : ''}</span>
-    <span class="block truncate text-sm text-neutral-500">${esc(sub)}</span></button></li>`;
-  panel(mapHits.length
-    ? `<ul class="divide-y divide-neutral-100">${mapHits.map(({ place: p, r }, i) => (p
-      ? row(i, p.name, [p.region, CATS[p.category].label].filter(Boolean).join(' · '), '내 기록')
-      : row(i, r.name, r.sub, r.approx ? '근처' : r.category ? CATS[r.category].label : ''))).join('')}</ul>`
-    : `<p class="px-4 py-3 text-sm text-neutral-500">${failed ? '검색하지 못했어요. 인터넷 연결을 확인해 주세요.' : '결과가 없어요. 다른 이름이나 주소로 찾아 보세요.'}</p>`);
+  if (mapHits.length) showHits();
+  else showPanel(`<p class="px-4 py-3 text-sm text-neutral-500">${failed ? '검색하지 못했어요. 인터넷 연결을 확인해 주세요.' : '결과가 없어요. 다른 이름이나 주소로 찾아 보세요.'}</p>`);
 }
 function openHit({ place, r }) {
   if (place) { showOnMap(place); return; }
@@ -345,16 +386,30 @@ function renderTabs(active) {
 }
 
 /* ---------- 목록 ---------- */
+/** 지역 고르기. 기록에 있는 지역만, 몇 곳인지와 함께 보여 준다 */
+function renderRegions() {
+  const el = $('#region');
+  const count = new Map();
+  places.filter(matches).forEach((p) => count.set(p.region, (count.get(p.region) || 0) + 1));
+  const chosen = el.value;
+  if (chosen && !count.has(chosen)) count.set(chosen, 0); // 카테고리를 바꿔도 고른 지역은 유지한다
+  const names = [...count.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b, 'ko'));
+  el.innerHTML = `<option value="">모든 지역</option>${names.map((n) => `<option value="${esc(n)}">${esc(n)} (${count.get(n)})</option>`).join('')}`;
+  el.value = chosen;
+}
 function renderList() {
+  renderRegions();
+  const region = $('#region').value;
   const q = $('#q').value.trim().toLowerCase();
   const byDate = (a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt;
   const sorter = $('#sort').value === 'rating' ? (a, b) => b.rating - a.rating || byDate(a, b) : byDate;
   const rows = places
     .filter(matches)
+    .filter((p) => !region || p.region === region)
     .filter((p) => !q || [p.name, p.region, p.summary, p.memo].join('\n').toLowerCase().includes(q))
     .sort(sorter);
   $('#list').innerHTML = rows.length
-    ? `<ul class="divide-y divide-neutral-100">${rows.map((p) => `<li><a href="#detail/${esc(p.id)}" class="flex items-center gap-3 px-4 py-3 active:bg-neutral-50">${placeSummary(p)}</a></li>`).join('')}</ul>`
+    ? `<p class="px-4 pt-3 text-sm text-neutral-500">${rows.length}곳</p><ul class="divide-y divide-neutral-100">${rows.map((p) => `<li><a href="#detail/${esc(p.id)}" class="flex items-center gap-3 px-4 py-3 active:bg-neutral-50">${placeSummary(p)}</a></li>`).join('')}</ul>`
     : `<p class="px-4 py-16 text-center text-neutral-500">${places.length ? '조건에 맞는 기록이 없어요' : '아직 기록한 곳이 없어요'}</p>`;
 }
 
@@ -1162,6 +1217,7 @@ async function start() {
   });
   $('#q').oninput = renderList;
   $('#sort').onchange = renderList;
+  $('#region').onchange = renderList;
   let me;
   $('#btn-locate').onclick = async () => {
     try {
