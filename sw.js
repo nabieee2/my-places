@@ -2,12 +2,12 @@
 // 앱 파일: 인터넷 우선(항상 최신), 안 되면 저장본
 // 외부 라이브러리: 버전이 고정돼 있어 저장본 우선
 // 지도 타일: 한 번 본 지역만 저장 (최대 TILE_LIMIT장)
-const V = 24; // index.html의 ?v= 와 같게
+const V = 25; // index.html의 ?v= 와 같게
 const SHELL = `places-shell-v${V}`;
 const TILES = 'places-tiles-v1';
 const TILE_LIMIT = 400;
 
-const LOCAL = ['./', `app.js?v=${V}`, `maps.js?v=${V}`, `courses.js?v=${V}`, `seasons.js?v=${V}`, `spots.js?v=${V}`, 'manifest.json', 'icons/icon-192.png'];
+const LOCAL = ['./', `app.js?v=${V}`, `maps.js?v=${V}`, `courses.js?v=${V}`, `seasons.js?v=${V}`, `spots.js?v=${V}`, `sync.js?v=${V}`, 'manifest.json', 'icons/icon-192.png'];
 const LIBS = [
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
@@ -68,6 +68,11 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(networkFirst(request));
   } else if (LIBS.includes(request.url) || request.url === TAILWIND) {
     event.respondWith(caches.match(request.url).then((hit) => hit || fetch(request)));
+  } else if (url.href.startsWith('https://www.gstatic.com/firebasejs/')) { // 버전이 주소에 있어 한 번 받으면 바뀌지 않는다
+    event.respondWith(caches.match(request.url).then((hit) => hit || fetch(request).then((res) => {
+      if (res.ok) { const copy = res.clone(); event.waitUntil(caches.open(SHELL).then((cache) => cache.put(request.url, copy)).catch(() => {})); }
+      return res;
+    })));
   } else if (url.hostname === 'tile.openstreetmap.org') {
     event.respondWith(tile(request, event));
   }

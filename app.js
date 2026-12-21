@@ -133,7 +133,7 @@ function tx(mode, fn) {
   return new Promise((resolve, reject) => {
     const t = db.transaction(['places', 'photos', 'courses'], mode);
     const out = fn(t.objectStore('places'), t.objectStore('photos'), t.objectStore('courses'));
-    t.oncomplete = () => resolve(out instanceof IDBRequest ? out.result : out);
+    t.oncomplete = () => { resolve(out instanceof IDBRequest ? out.result : out); if (mode === 'readwrite') touchSync(); };
     t.onabort = () => reject(t.error);
   });
 }
@@ -1379,7 +1379,7 @@ async function remindBackup() {
   const oldest = waiting.reduce((min, x) => Math.min(min, x.updatedAt), Infinity);
   if (Date.now() - oldest < 14 * DAY || Date.now() - Number(prefs.get('remindedAt', 0)) < 7 * DAY) return;
   prefs.set('remindedAt', Date.now());
-  const ok = await ask('백업할 때가 됐어요', `${last ? '지난 백업 뒤에 바뀐' : '아직 백업하지 않은'} 기록이 있어요. 기록은 이 기기에만 있어서, 기기를 잃어버리면 되찾을 수 없어요.`, [
+  const ok = await ask('백업할 때가 됐어요', `${last ? '지난 백업 뒤에 바뀐' : '아직 백업하지 않은'} 기록이 있어요. ${syncOn ? '잘못 지운 것도 다른 기기에 똑같이 맞춰지니, 백업 파일이 있어야 되돌릴 수 있어요.' : '기록은 이 기기에만 있어서, 기기를 잃어버리면 되찾을 수 없어요.'}`, [
     { label: '지금 백업하기', value: true, style: 'primary' }, { label: '나중에', value: null }]);
   if (!ok) return;
   try { await exportBackup(); } catch (err) { console.error(err); toast('백업 파일을 만들지 못했어요'); }
@@ -1404,9 +1404,10 @@ function renderSettings() {
           <div class="flex items-center justify-between py-3"><dt>다녀온 코스</dt><dd class="font-semibold">${courses.filter((c) => c.status === 'done').length}</dd></div>
         </dl>
       </section>
+      <section id="sync-box"></section>
       <section>
         <h2 class="text-lg font-bold">백업</h2>
-        <p class="mt-1 text-sm leading-relaxed text-neutral-600">기록은 이 기기의 브라우저에만 저장돼요. 가끔 백업 파일을 받아 두세요.</p>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">${syncOn ? '실수로 지운 것도 다른 기기에 똑같이 맞춰져요. 되돌릴 수 있게 가끔 백업 파일을 받아 두세요.' : '기록은 이 기기의 브라우저에만 저장돼요. 가끔 백업 파일을 받아 두세요.'}</p>
         <p class="mt-2 text-sm ${places.length && changed ? 'font-medium text-red-600' : 'text-neutral-500'}">
           ${last ? `마지막 백업: ${esc(new Date(last).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }))}` : '아직 백업한 적이 없어요'}${last && changed ? ' · 이후 바뀐 기록이 있어요' : ''}</p>
         <div class="mt-4 flex flex-col gap-2">
@@ -1449,6 +1450,7 @@ function renderSettings() {
         <button type="button" data-act="reset" class="mt-3 h-12 w-full rounded-xl font-medium text-red-600 ring-1 ring-red-200">초기화</button>
       </section>
     </div>`;
+  drawSync();
   el.onclick = async (e) => {
     if (e.target.closest('[data-act="unrate"]')) { clearMiddleRatings(); return; }
     if (e.target.closest('[data-act="clear-spots"]')) { clearSpots(); return; }
@@ -1615,7 +1617,7 @@ function confirmReset() {
 }
 async function resetAll() {
   const mine = places.filter((p) => !p.preset).length;
-  const first = await ask('모두 초기화할까요?', `내 기록 ${mine}곳과 코스 ${courses.length}개, 사진이 모두 지워지고 되돌릴 수 없어요. 기본 장소는 처음 상태로 다시 깔려요.`, [
+  const first = await ask('모두 초기화할까요?', `내 기록 ${mine}곳과 코스 ${courses.length}개, 사진이 모두 지워지고 되돌릴 수 없어요. 기본 장소는 처음 상태로 다시 깔려요.${syncOn ? ' 이 기기만 로그아웃되고, 서버와 다른 기기의 기록은 그대로예요.' : ''}`, [
     ...(mine || courses.length ? [{ label: '백업 먼저 하기', value: 'backup', style: 'primary' }] : []),
     { label: '초기화 계속하기', value: 'go', style: 'danger' }, { label: '취소', value: null }]);
   if (first === 'backup') {
@@ -1626,6 +1628,7 @@ async function resetAll() {
   if (first !== 'go' || !await confirmReset()) return;
   try {
     const fresh = spotPlaces();
+    if (syncOn) { await stopSync(); syncOn = false; } // 이 기기에서 지운 것이 다른 기기까지 지우지 않게
     await tx('readwrite', (store, photoStore, courseStore) => {
       store.clear(); photoStore.clear(); courseStore.clear();
       fresh.forEach((p) => store.put(p));
@@ -1811,7 +1814,7 @@ async function importBackup(file) {
   let mode = 'replace'; // 새 휴대폰처럼 내 것이 없으면 백업 그대로 되살린다. 지웠던 기본 장소도 지운 채로
   if (mine || courses.length || places.some((p) => p.updatedAt)) {
     mode = await ask(`백업에서 내 기록 ${found}곳을 찾았어요`,
-      `합치기는 지금 기록에 더하고, 같은 기록은 최근에 수정한 쪽을 남겨요. 전체 교체는 지금 있는 ${mine}곳과 코스를 모두 지우고 되돌릴 수 없어요.`, [
+      `합치기는 지금 기록에 더하고, 같은 기록은 최근에 수정한 쪽을 남겨요. 전체 교체는 지금 있는 ${mine}곳과 코스를 모두 지우고 되돌릴 수 없어요.${syncOn ? ' 맞추고 있는 다른 기기의 기록도 똑같이 바뀌어요.' : ''}`, [
         { label: '합치기', value: 'merge', style: 'primary' },
         { label: '전체 교체', value: 'replace', style: 'danger' },
         { label: '취소', value: null }]);
@@ -1846,8 +1849,9 @@ async function importBackup(file) {
     const knows = (id) => incoming.has(id) || (mode === 'merge' && Boolean(findPlace(id)));
     const newCourses = rawCourses.map((r) => cleanCourse(r, knows)).filter(Boolean)
       .filter((c) => mode === 'replace' || !(findCourse(c.id)?.updatedAt >= c.updatedAt));
+    const kept = await loadPhotos([SYNC_ID]); // 어디까지 맞췄는지는 남겨야 바뀐 것을 다른 기기에 알릴 수 있다
     await tx('readwrite', (store, photoStore, courseStore) => {
-      if (mode === 'replace') { store.clear(); photoStore.clear(); courseStore.clear(); }
+      if (mode === 'replace') { store.clear(); photoStore.clear(); courseStore.clear(); kept.forEach((r) => photoStore.put(r)); }
       newCourses.forEach((c) => courseStore.put(c));
       joined.forEach(({ next, photos }) => { store.put(next); photos.forEach((p) => photoStore.put(p)); count++; });
       for (const { place, photos } of incoming.values()) {
@@ -1956,7 +1960,7 @@ async function start() {
   renderChips();
   renderTabs('map');
   // 휴대폰에 남은 예전 index.html과 섞여도 시작되게 한다
-  for (const [ready, file] of [[typeof createMap === 'function', 'maps.js'], [typeof renderSeason === 'function', 'seasons.js'], [typeof spotPlaces === 'function', 'spots.js']]) {
+  for (const [ready, file] of [[typeof createMap === 'function', 'maps.js'], [typeof renderSeason === 'function', 'seasons.js'], [typeof spotPlaces === 'function', 'spots.js'], [typeof initSync === 'function', 'sync.js']]) {
     if (ready) continue;
     await new Promise((resolve, reject) => {
       const s = document.createElement('script');
@@ -2031,6 +2035,7 @@ async function start() {
   render();
   if (places.length) protectStorage();
   if (pendingDraft) offerDraft(); else if (currentHash === '#map') remindBackup();
+  initSync().catch(console.error);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
 }
 start().catch(async (err) => {
