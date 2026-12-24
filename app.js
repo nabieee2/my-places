@@ -187,16 +187,29 @@ async function reload() {
 let map;
 const markers = new Map();
 
-/** 핀 모양. 지도의 pin()에 넘길 { html, cls }. 기본 장소는 흰 핀이라 내 기록과 구분된다 */
-function pinShape(category, wish, selected, spot = false) {
+const PIN_BODY = 'M16 38.500C10 30.500 2 23.500 2 15.500a14 14 0 0 1 28 0C30 23.500 22 30.500 16 38.500Z';
+const PIN_MARKS = { // 핀 가운데 그림
+  check: '<path d="m10.200 16.200 4.200 4.200 7.800-8.600" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+  heart: '<path d="M16 23.500c-3.500-2.400-7.300-5.600-7.300-9.400 0-4.500 5.500-5.600 7.300-1.900 1.800-3.700 7.300-2.600 7.300 1.900 0 3.800-3.800 7-7.300 9.400Z" stroke-linejoin="round"/>',
+  star: '<path d="m16 7.600 2.500 5.100 5.600.8-4 4 .9 5.600-5-2.700-5 2.700.9-5.600-4-4 5.600-.8Z" stroke-linejoin="round"/>',
+  dot: '<circle cx="16" cy="15.500" r="5"/>',
+};
+/** 핀 가운데 그림 고르기: 별을 누른 곳은 별, 가고 싶은 곳은 하트, 다녀온 곳은 체크 */
+const pinMark = (p) => (p.fav ? 'star' : p.preset ? 'dot' : isWish(p) ? 'heart' : 'check');
+/** 핀 모양. 지도의 pin()에 넘길 { html, cls }. 색은 종류를 나타내고, 기본 장소는 흰 핀이라 내 기록과 구분된다 */
+function pinShape(category, mark, selected, spot = false) {
   const { color } = CATS[category];
-  const inner = spot ? `<circle cx="16" cy="15.500" r="5" fill="${color}"/>` : wish
-    ? '<path d="M16 22s-6-3.6-6-7.6c0-3.6 4.6-4.4 6-1.4 1.4-3 6-2.200 6 1.4 0 4-6 7.600-6 7.600Z" fill="#fff"/>'
-    : '<circle cx="16" cy="15.500" r="5" fill="#fff"/>';
-  return {
-    cls: `pin${wish && !spot ? ' wish' : ''}${selected ? ' selected' : ''}`,
-    html: `<svg width="32" height="40" viewBox="0 0 32 40"><path d="M16 39C10 31 2 24 2 15.500a14 14 0 0 1 28 0C30 24 22 31 16 39Z" fill="${spot ? '#fff' : color}" stroke="${spot ? color : '#fff'}" stroke-width="2"/>${inner}</svg>`,
-  };
+  const shape = PIN_MARKS[mark];
+  const line = mark === 'check';
+  const body = spot
+    ? `<path d="${PIN_BODY}" fill="#fff" stroke="${color}" stroke-width="2"/><g fill="${color}">${shape}</g>`
+    : `<path d="${PIN_BODY}" fill="${color}" stroke="${color}" stroke-width="2"/>
+      <path d="M27.500 8C28 18 21 26.500 9.500 28.500L16 37.500C21.500 30 29 23.500 29 15.500 29 12.500 28.500 10 27.500 8Z" fill="#000" opacity=".12"/>
+      <path d="M4.700 15.500A11.300 11.300 0 0 1 15 4.300" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="2" stroke-linecap="round"/>
+      <path d="${PIN_BODY}" fill="none" stroke="#000" stroke-opacity=".28" stroke-width="2"/>
+      <g fill="none" stroke="#000" stroke-opacity=".28" stroke-width="${line ? 6.500 : 2.500}">${shape}</g>
+      <g fill="#fff" stroke="#fff" stroke-width="${line ? 4 : 0}">${shape}</g>`;
+  return { cls: `pin${selected ? ' selected' : ''}`, html: `<svg width="32" height="40" viewBox="0 0 32 40">${body}</svg>` };
 }
 /** 큰 지도를 (다시) 만든다. 지도 모양을 바꿔도 보던 자리를 유지한다.
     카카오가 늦으면 기본 지도로 먼저 열고, 준비되는 대로 바꾼다. 카카오 때문에 앱이 멈추는 일이 없어야 한다 */
@@ -255,7 +268,7 @@ function drawPins() {
   for (const items of groupPlaces(places.filter((p) => matches(p) || p.id === selectedId), map.zoom())) {
     const [p] = items;
     if (items.length === 1) {
-      markers.set(p.id, map.pin(p.lat, p.lng, { ...pinShape(p.category, isWish(p), p.id === selectedId, p.preset), title: p.name, onTap: () => select(p.id) }));
+      markers.set(p.id, map.pin(p.lat, p.lng, { ...pinShape(p.category, pinMark(p), p.id === selectedId, p.preset), title: p.name, onTap: () => select(p.id) }));
       continue;
     }
     const middle = (key) => items.reduce((sum, i) => sum + i[key], 0) / items.length;
@@ -298,7 +311,7 @@ function select(id) {
   for (const key of [prev, id]) {
     const p = findPlace(key);
     if (!p || !markers.has(key)) continue;
-    const { html, cls } = pinShape(p.category, isWish(p), key === id, p.preset);
+    const { html, cls } = pinShape(p.category, pinMark(p), key === id, p.preset);
     markers.get(key).update(html, cls);
   }
   renderCard();
@@ -499,7 +512,7 @@ async function searchTap(lat, lng, zoom, quiet) { // quiet: 카드를 닫으려�
 function openHit({ place, r }) {
   if (place) { showOnMap(place); return; }
   select(null);
-  found = { r, pin: map.pin(r.lat, r.lng, pinShape(r.category || 'etc', false, true)) };
+  found = { r, pin: map.pin(r.lat, r.lng, pinShape(r.category || 'etc', 'dot', true)) };
   map.view(r.lat, r.lng, Math.max(map.zoom(), 16));
   renderCard();
 }
@@ -1014,7 +1027,7 @@ function drawPick() {
   $('#pos-hint').className = `text-sm ${has && draft.approx ? 'font-medium text-neutral-900' : 'text-neutral-500'}`;
   if (!has) return;
   pickMarker?.remove();
-  pickMarker = pickMap.pin(draft.lat, draft.lng, pinShape(draft.category, false, false));
+  pickMarker = pickMap.pin(draft.lat, draft.lng, pinShape(draft.category, 'dot', false));
 }
 async function useCurrentLocation(btn) {
   const d = draft;
@@ -1407,7 +1420,7 @@ function renderSettings() {
       <section id="sync-box"></section>
       <section>
         <h2 class="text-lg font-bold">백업</h2>
-        <p class="mt-1 text-sm leading-relaxed text-neutral-600">${syncOn ? '실수로 지운 것도 다른 기기에 똑같이 맞춰져요. 되돌릴 수 있게 가끔 백업 파일을 받아 두세요.' : '기록은 이 기기의 브라우저에만 저장돼요. 가끔 백업 파일을 받아 두세요.'}</p>
+        <p id="backup-note" class="mt-1 text-sm leading-relaxed text-neutral-600"></p>
         <p class="mt-2 text-sm ${places.length && changed ? 'font-medium text-red-600' : 'text-neutral-500'}">
           ${last ? `마지막 백업: ${esc(new Date(last).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }))}` : '아직 백업한 적이 없어요'}${last && changed ? ' · 이후 바뀐 기록이 있어요' : ''}</p>
         <div class="mt-4 flex flex-col gap-2">

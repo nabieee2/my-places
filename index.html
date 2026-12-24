@@ -10,8 +10,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="발자국">
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" href="icons/icon-192.png">
-  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png?v=26">
+  <link rel="apple-touch-icon" href="icons/icon-180.png?v=26">
 
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
@@ -33,9 +33,8 @@
     .kakao-dot { width: 17px; height: 17px; border: 3px solid #fff; border-radius: 50%; background: #171717; box-shadow: 0 1px 3px rgb(0 0 0 / .4); pointer-events: none; }
     .pin { background: none; border: 0; }
     .pin svg { display: block; filter: drop-shadow(0 2px 3px rgb(0 0 0 / .3)); transform-origin: 50% 100%; transition: transform .15s; }
-    .pin.wish svg { opacity: .55; }
     .pin.selected { z-index: 9999 !important; }
-    .pin.selected svg { transform: scale(1.3); opacity: 1; }
+    .pin.selected svg { transform: scale(1.3); }
     .cluster { display: flex; align-items: center; justify-content: center; width: 56px; height: 56px; padding: 0; }
     .cluster span { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 48px; height: 48px; line-height: 1.15; border: 2px solid #fff; border-radius: 50%; background: #171717; color: #fff; font-size: 14px; font-weight: 600; box-shadow: 0 2px 4px rgb(0 0 0 / .3); }
     .cluster small { font-size: 11px; font-weight: 500; }
@@ -113,11 +112,11 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
   <!-- 파일을 고쳐 올릴 때마다 v를 올린다 (sw.js의 V와 같게). 예전 파일과 섞이지 않게 한다 -->
-  <script src="maps.js?v=25"></script>
-  <script src="courses.js?v=25"></script>
-  <script src="seasons.js?v=25"></script>
-  <script src="spots.js?v=25"></script>
-  <script src="sync.js?v=25"></script>
-  <script src="app.js?v=25"></script>
+  <script src="maps.js?v=26"></script>
+  <script src="courses.js?v=26"></script>
+  <script src="seasons.js?v=26"></script>
+  <script src="spots.js?v=26"></script>
+  <script src="sync.js?v=26"></script>
+  <script src="app.js?v=26"></script>
 </body>
 </html>

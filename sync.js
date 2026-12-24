@@ -350,6 +350,8 @@ function drawSync() {
   const box = $('#sync-box');
   if (!box) return;
   const working = syncOn && syncUser;
+  const note = $('#backup-note'); // 맞추기를 확인하기 전에 설정이 먼저 열려도 안내가 맞게 바뀐다
+  if (note) note.textContent = syncOn ? '실수로 지운 것도 다른 기기에 똑같이 맞춰져요. 되돌릴 수 있게 가끔 백업 파일을 받아 두세요.' : '기록은 이 기기의 브라우저에만 저장돼요. 가끔 백업 파일을 받아 두세요.';
   const time = syncAt ? new Date(syncAt).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '';
   const status = !working ? '' : syncBusy ? '맞추는 중…' : syncError || `마지막으로 맞춘 때: ${time}`;
   box.innerHTML = `
