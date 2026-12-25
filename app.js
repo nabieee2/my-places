@@ -1813,11 +1813,16 @@ async function saveKakaoKey(form) {
 
 async function exportBackup() {
   const startedAt = Date.now();
+  let lost = 0;
   // 사진이 많아도 거대한 문자열 하나를 만들지 않도록 조각으로 이어 붙인다
   const parts = [`{"app":"${BACKUP_APP}","version":1,"spots":1,"exportedAt":"${new Date().toISOString()}","places":[`];
   for (const [i, p] of places.entries()) {
     const photos = [];
-    for (const ph of await loadPhotos(p.photos)) photos.push(await toDataURL(ph.blob));
+    const stored = await loadPhotos(p.photos);
+    lost += p.photos.length - stored.length;
+    for (const ph of stored) { // 읽지 못하는 사진이 있어도 나머지는 백업한다
+      try { photos.push(await toDataURL(ph.blob)); } catch (err) { console.error(err); lost++; }
+    }
     parts.push(new Blob([(i ? ',' : '') + JSON.stringify({ ...p, photos })]));
   }
   parts.push(`],"courses":${JSON.stringify(courses)}}`);
@@ -1838,7 +1843,7 @@ async function exportBackup() {
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
   prefs.set('lastBackup', startedAt);
-  toast('백업 파일을 만들었어요');
+  toast(lost ? `백업 파일을 만들었어요. 읽지 못한 사진 ${lost}장은 빠졌어요.` : '백업 파일을 만들었어요');
 }
 
 /** 백업 속 장소를 검사해 안전한 형태로. 잘못된 항목은 null */
@@ -1940,6 +1945,11 @@ async function importBackup(file) {
         { label: '전체 교체', value: 'replace', style: 'danger' },
         { label: '취소', value: null }]);
     if (!mode) return;
+    if (mode === 'replace') {
+      const sure = await ask('정말 전체 교체할까요?', `지금 있는 ${mine}곳과 코스 ${courses.length}개, 사진이 지워지고 백업 속 ${found}곳으로 바뀌어요. 되돌릴 수 없어요.${syncOn ? ' 맞추고 있는 다른 기기에서도 똑같이 지워져요.' : ''}`, [
+        { label: '그만두기', value: null, style: 'primary' }, { label: '모두 지우고 교체', value: true, style: 'danger' }]);
+      if (!sure) return;
+    }
   }
   try {
     let count = 0;

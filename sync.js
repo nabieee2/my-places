@@ -234,6 +234,7 @@ async function pushChanges(uid) {
     const [photo] = await loadPhotos([id]);
     if (!photo) continue;
     let { blob } = photo;
+    try { await blob.arrayBuffer(); } catch (err) { console.error(err); continue; } // 읽지 못하는 사진 한 장 때문에 다른 기록까지 멈추지 않게
     for (const size of [1280, 1024, 800]) { if (blob.size < 950000 && blob.type === 'image/jpeg') break; blob = await resizeImage(photo.blob, size); } // 서버는 한 칸에 1MB까지만 받는다
     await syncServer.putPhoto(id, blob);
     await patchRecord((r) => ({ ...r, up: [...new Set([...r.up, id])] }));
