@@ -831,6 +831,13 @@ function showOnMap(p, replace = false) {
   if (replace) replaceHash('#map'); else location.hash = '#map';
 }
 
+/** 날짜 칸의 잘못. 적다 만 날짜는 값이 빈칸으로 나와서 따로 봐야 한다 */
+function dayError(input) {
+  const day = input.value;
+  return input.validity.badInput ? '날짜를 끝까지 적어 주세요.'
+    : day > today() ? '방문일은 오늘까지만 고를 수 있어요.'
+    : day && day < '1900' ? '연도를 다시 확인해 주세요.' : '';
+}
 /** 다녀온 날을 더하고 빼는 창. 누를 때마다 바로 저장한다 */
 function editVisits(id, done) {
   const dlg = $('#dialog');
@@ -864,7 +871,7 @@ function editVisits(id, done) {
     e.preventDefault();
     const day = e.target.day.value;
     const days = visitsOf(findPlace(id));
-    const error = !day ? '날짜를 골라 주세요.' : day > today() ? '오늘까지만 고를 수 있어요.' : days.includes(day) ? '이미 적은 날이에요.' : '';
+    const error = dayError(e.target.day) || (!day ? '날짜를 골라 주세요.' : days.includes(day) ? '이미 적은 날이에요.' : '');
     $('[role=alert]', dlg).textContent = error;
     if (!error) { picked = false; asking = ''; save([...days, day]); }
   };
@@ -1407,9 +1414,15 @@ async function saveForm(form) {
   const error =
     d.lat === null ? '지도에서 위치를 찍어 주세요.'
     : !name ? '장소명을 입력해 주세요.'
-    : visited && form.date.value > today() ? '방문일은 오늘까지만 고를 수 있어요.' : '';
+    : visited ? dayError(form.date) : '';
   $('#form-error').textContent = error;
-  if (error) return;
+  if (error) { // 빠진 칸이 화면 밖에 있을 수 있으니 그 자리로 데려간다
+    const spot = d.lat === null ? $('#pick-map') : !name ? form.elements.name : form.date;
+    spot.scrollIntoView({ block: 'center' });
+    if (spot.matches('input')) spot.focus({ preventScroll: true });
+    toast(error);
+    return;
+  }
   const same = d.base ? null : recordedAt(name, d.lat, d.lng);
   if (same) {
     const ok = await ask('이미 기록한 곳이에요', `'${same.name}' 기록이 있어요. 하나 더 만들까요?`, [

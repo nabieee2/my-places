@@ -42,6 +42,7 @@
     .no-bar::-webkit-scrollbar { display: none; }
     .safe-top { padding-top: env(safe-area-inset-top); }
     .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+    textarea { field-sizing: content; min-height: 7.5rem; } /* 긴 메모는 칸이 따라 늘어난다 */
     dialog::backdrop { background: rgb(0 0 0 / .4); }
     .photo-view { width: 100vw; max-width: none; height: 100vh; height: 100dvh; max-height: none; background: #000; }
     .photo-view > button { top: calc(env(safe-area-inset-top) + .75rem); }
@@ -123,11 +124,11 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
   <!-- 파일을 고쳐 올릴 때마다 v를 올린다 (sw.js의 V와 같게). 예전 파일과 섞이지 않게 한다 -->
-  <script src="maps.js?v=36"></script>
-  <script src="courses.js?v=36"></script>
-  <script src="seasons.js?v=36"></script>
-  <script src="spots.js?v=36"></script>
-  <script src="sync.js?v=36"></script>
-  <script src="app.js?v=36"></script>
+  <script src="maps.js?v=37"></script>
+  <script src="courses.js?v=37"></script>
+  <script src="seasons.js?v=37"></script>
+  <script src="spots.js?v=37"></script>
+  <script src="sync.js?v=37"></script>
+  <script src="app.js?v=37"></script>
 </body>
 </html>
