@@ -676,11 +676,19 @@ function showPhotos(urls, index, name) {
     <div class="no-bar flex h-full snap-x snap-mandatory overflow-x-auto">
       ${urls.map((u, i) => `<img src="${u}" alt="${esc(name)} 사진 ${i + 1}" class="h-full w-full shrink-0 snap-center object-contain">`).join('')}</div>
     <button type="button" aria-label="닫기" class="absolute right-3 flex h-11 w-11 items-center justify-center rounded-full bg-black/60 text-white">${icon('close')}</button>
-    ${urls.length > 1 ? '<p class="pointer-events-none absolute inset-x-0 text-center text-sm text-white"></p>' : ''}`;
+    ${urls.length > 1 ? '<p class="pointer-events-none absolute inset-x-0 text-center text-sm text-white"></p>' : ''}
+    ${urls.length > 1 && matchMedia('(hover: hover)').matches ? [[-1, '이전 사진', 'left-3'], [1, '다음 사진', 'right-3 -scale-x-100']].map(([step, label, cls]) => `<button type="button" data-step="${step}" aria-label="${label}" style="top:calc(50% - 1.5rem)" class="absolute ${cls} flex h-12 w-12 items-center justify-center rounded-full bg-black/60 text-white disabled:opacity-0">${icon('back')}</button>`).join('') : ''}`;
   document.body.append(dlg);
   const strip = $('div', dlg);
   const count = $('p', dlg);
-  const showCount = () => { if (count) count.textContent = `${Math.round(strip.scrollLeft / strip.clientWidth) + 1} / ${urls.length}`; };
+  const shown = () => Math.round(strip.scrollLeft / strip.clientWidth);
+  const showCount = () => {
+    if (count) count.textContent = `${shown() + 1} / ${urls.length}`;
+    $$('[data-step]', dlg).forEach((b) => { b.disabled = !urls[shown() + Number(b.dataset.step)]; });
+  };
+  const go = (step) => { if (urls[shown() + step]) strip.scrollLeft = (shown() + step) * strip.clientWidth; }; // PC에서 마우스와 키보드로 넘긴다
+  $$('[data-step]', dlg).forEach((b) => { b.onclick = () => go(Number(b.dataset.step)); });
+  dlg.onkeydown = (e) => { const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (step) { e.preventDefault(); go(step); } };
   strip.onscroll = showCount;
   $('button', dlg).onclick = () => dlg.close();
   dlg.onclose = () => dlg.remove();
@@ -2012,6 +2020,19 @@ async function onHashChange() {
   render();
 }
 
+/** PC 마우스 휠로 칩과 오늘 카드를 옆으로 넘긴다. 카드는 한 번에 한 장씩 */
+let wheeledAt = 0;
+function wheelSideways(e) {
+  const strip = e.target.closest?.('[data-chips], [data-today]');
+  if (!strip || e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX) || strip.scrollWidth <= strip.clientWidth) return;
+  e.preventDefault();
+  if (strip.matches('[data-chips]')) { strip.scrollLeft += e.deltaMode ? e.deltaY * 40 : e.deltaY; return; }
+  if (Date.now() - wheeledAt < 200) return;
+  wheeledAt = Date.now();
+  const [a, b] = strip.children;
+  strip.scrollLeft += Math.sign(e.deltaY) * (b.offsetLeft - a.offsetLeft);
+}
+
 /* ---------- 시작 ---------- */
 const KEPT_FILTERS = ['today', 'spot', 'fav'];
 async function start() {
@@ -2040,6 +2061,7 @@ async function start() {
     prefs.set('filter', KEPT_FILTERS.includes(filter) ? filter : ''); // 내 기록이나 주요 장소만 보던 것은 다음에 열 때도 이어진다
     if (filter === 'fav' && !places.some((p) => p.fav)) toast('목록에서 별을 누르면 주요 장소가 돼요');
   });
+  document.addEventListener('wheel', wheelSideways, { passive: false });
   $('#list').onclick = (e) => { const star = e.target.closest('[data-fav]'); if (star) toggleFav(star);
     const go = e.target.closest('[data-go]')?.dataset.go;
     if (go) { $('#region').value = ''; setFilter(go); }
