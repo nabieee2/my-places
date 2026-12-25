@@ -795,6 +795,17 @@ async function undoDelete({ place, photos, courses: before }, after) {
     toast('되돌렸어요');
   } catch (err) { saveError(err); }
 }
+/** 여러 곳을 한꺼번에 바꾸거나 지운 것을 되돌린다. at: 바꾼 시각. 그 뒤에 다시 고친 곳은 건드리지 않는다 */
+async function undoMany(before, at = 0) {
+  const now = Date.now();
+  const list = before.filter((p) => (at ? findPlace(p.id)?.updatedAt === at : !findPlace(p.id)));
+  try {
+    await tx('readwrite', (store) => { list.forEach((p) => store.put({ ...p, updatedAt: p.updatedAt && now })); });
+    await reload();
+    if (!draft && currentHash !== '#map') render();
+    toast(`${list.length}곳을 되돌렸어요`);
+  } catch (err) { saveError(err); }
+}
 /** replace: 지금 화면(저장을 마친 입력 화면)을 뒤로 가기에 남기지 않는다 */
 function showOnMap(p, replace = false) {
   if (!matches(p)) setFilter(p.preset ? 'spot' : 'mine');
@@ -1612,13 +1623,15 @@ async function checkPositions(btn) {
     if (!e.target.closest('[data-fix]')) return;
     dlg.close();
     const now = Date.now();
-    const moved = off.filter((x) => x.on && findPlace(x.p.id)).map(({ p, r }) => ({ ...findPlace(p.id), lat: r.lat, lng: r.lng, updatedAt: now }));
+    const chosen = off.filter((x) => x.on && findPlace(x.p.id));
+    const before = chosen.map(({ p }) => ({ ...findPlace(p.id) }));
+    const moved = chosen.map(({ r }, i) => ({ ...before[i], lat: r.lat, lng: r.lng, updatedAt: now }));
     try {
       await tx('readwrite', (store) => { moved.forEach((p) => store.put(p)); });
       await reload();
       await dropTwins();
       if (currentHash === '#settings') renderSettings();
-      toast(`${moved.length}곳의 위치를 바로잡았어요`);
+      toast(`${moved.length}곳의 위치를 바로잡았어요`, () => undoMany(before, now));
     } catch (err) { saveError(err); }
   };
   dlg.showModal();
@@ -1664,7 +1677,7 @@ async function clearSpots() {
     await removeSpots(list);
     if (filter === 'spot') setFilter(homeFilter());
     if (currentHash === '#settings') renderSettings();
-    toast('기본 장소를 지웠어요');
+    toast('기본 장소를 지웠어요', () => undoMany(list));
   } catch (err) { saveError(err); }
 }
 
@@ -1729,7 +1742,7 @@ async function resetAll() {
 }
 async function clearMiddleRatings() {
   const list = places.filter((p) => p.rating === 3);
-  const ok = await ask(`'쏘쏘' ${list.length}곳을 평점 없음으로 바꿀까요?`, '직접 쏘쏘를 준 곳도 함께 바뀌고, 되돌릴 수 없어요. 다른 평점은 그대로예요.', [
+  const ok = await ask(`'쏘쏘' ${list.length}곳을 평점 없음으로 바꿀까요?`, '직접 쏘쏘를 준 곳도 함께 바뀌어요. 바꾼 직후 잠깐 동안만 되돌릴 수 있어요. 다른 평점은 그대로예요.', [
     { label: '바꾸기', value: true, style: 'primary' }, { label: '취소', value: null }]);
   if (!ok) return;
   try {
@@ -1737,7 +1750,7 @@ async function clearMiddleRatings() {
     await tx('readwrite', (store) => { list.forEach((p) => store.put({ ...p, rating: 0, updatedAt: now })); });
     await reload();
     if (currentHash === '#settings') renderSettings();
-    toast(`${list.length}곳을 평점 없음으로 바꿨어요`);
+    toast(`${list.length}곳을 평점 없음으로 바꿨어요`, () => undoMany(list, now));
   } catch (err) { saveError(err); }
 }
 async function redrawMap() {
