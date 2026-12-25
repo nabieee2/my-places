@@ -1,8 +1,8 @@
 'use strict';
-// 앱 파일: 인터넷 우선(항상 최신), 안 되면 저장본
+// 앱 화면(index.html): 인터넷 우선(항상 최신), 안 되면 저장본. 나머지 앱 파일(?v=): 저장본 우선
 // 외부 라이브러리: 버전이 고정돼 있어 저장본 우선
 // 지도 타일: 한 번 본 지역만 저장 (최대 TILE_LIMIT장)
-const V = 42; // index.html의 ?v= 와 같게
+const V = 43; // index.html의 ?v= 와 같게
 const SHELL = `places-shell-v${V}`;
 const TILES = 'places-tiles-v1';
 const TILE_LIMIT = 400;
@@ -44,6 +44,15 @@ async function networkFirst(request) {
   return (await cache.match(request, { ignoreSearch: request.mode === 'navigate' })) || network;
 }
 
+/** 주소에 ?v= 가 붙은 앱 파일은 저장본을 바로 쓴다. 신호가 약해도 앱이 빨리 열린다. 뒤에서 한 번 더 받아 두어, 잘못 저장된 것이 있어도 다음에 바로잡힌다 */
+async function savedFirst(request, event) {
+  const cache = await caches.open(SHELL);
+  const hit = await cache.match(request);
+  if (!hit) return networkFirst(request);
+  event.waitUntil(fetch(request, { cache: 'no-cache' }).then((res) => (res.ok ? cache.put(request, res) : null)).catch(() => {}));
+  return hit;
+}
+
 async function tile(request, event) {
   const cache = await caches.open(TILES);
   const hit = await cache.match(request);
@@ -65,7 +74,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin === location.origin) {
-    event.respondWith(networkFirst(request));
+    event.respondWith(url.searchParams.has('v') && request.mode !== 'navigate' ? savedFirst(request, event) : networkFirst(request));
   } else if (LIBS.includes(request.url) || request.url === TAILWIND) {
     event.respondWith(caches.match(request.url).then((hit) => hit || fetch(request)));
   } else if (url.href.startsWith('https://www.gstatic.com/firebasejs/')) { // 버전이 주소에 있어 한 번 받으면 바뀌지 않는다
