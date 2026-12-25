@@ -356,6 +356,13 @@ function fitAll() {
 /* ---------- 오늘 가기 좋은 곳 ---------- */
 let myPos = null; // 내 위치 { lat, lng }. 알면 가까운 곳부터 보여 준다
 let myPosAt = 0;
+let myDot = null; // 지도에 찍은 내 위치
+let dotAt = null;
+function showMe(pos = dotAt) {
+  myDot?.remove();
+  dotAt = pos;
+  myDot = map.dot(...pos);
+}
 let todayScroll = 0;
 const byNear = (a, b) => metersBetween(myPos, a) - metersBetween(myPos, b);
 const nearText = (p) => `직선 ${kmText(metersBetween(myPos, p))}`;
@@ -1519,7 +1526,7 @@ function renderSettings() {
       </section>
       <section>
         <h2 class="text-lg font-bold">카카오맵</h2>
-        <p class="mt-1 text-sm leading-relaxed text-neutral-600">${window.kakao?.maps?.Map ? '켜져 있어요. 장소 검색과 배경 지도에 카카오맵을 써요.' : KAKAO_KEY ? '지금은 카카오에 연결되지 않아 기본 지도와 검색을 쓰고 있어요. 인터넷 연결을 확인하고 앱을 다시 열어 주세요.' : '카카오 JavaScript 키를 넣으면 식당, 카페, 숙소까지 카카오맵의 장소로 찾아요.'}</p>
+        <p class="mt-1 text-sm leading-relaxed text-neutral-600">${window.kakao?.maps?.Map ? '켜져 있어요. 장소 검색과 배경 지도에 카카오맵을 써요.' : KAKAO_KEY ? '지금은 카카오에 연결되지 않아 기본 지도와 검색을 쓰고 있어요. 인터넷이 연결되면 저절로 카카오맵으로 바뀌어요.' : '카카오 JavaScript 키를 넣으면 식당, 카페, 숙소까지 카카오맵의 장소로 찾아요.'}</p>
         <form id="kakao-form" ${KAKAO_KEY ? 'hidden' : ''} class="mt-3 gap-2 ${KAKAO_KEY ? '' : 'flex'}">
           <input name="key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="JavaScript 키" aria-label="카카오 JavaScript 키" value="${esc(prefs.get('kakaoKey', ''))}" class="h-11 min-w-0 flex-1 ${inputCls}">
           <button type="submit" class="h-11 shrink-0 rounded-xl bg-neutral-900 px-4 font-medium text-white disabled:opacity-40">저장</button>
@@ -1768,6 +1775,17 @@ async function clearMiddleRatings() {
 async function redrawMap() {
   await initMap();
   renderMarkers();
+  if (myDot) showMe();
+}
+let kakaoTriedAt = 0;
+/** 신호가 약한 곳에서 기본 지도로 열렸으면, 인터넷이 돌아왔을 때 조용히 카카오맵으로 바꾼다 */
+async function retryKakao() {
+  if (!map || map.kind === 'kakao' || mapStyle() !== 'kakao' || document.hidden || !navigator.onLine || Date.now() - kakaoTriedAt < 30000) return;
+  kakaoTriedAt = Date.now();
+  try { await loadKakao(); } catch { return; } // 아직 안 되면 다음에 다시 한다
+  if (map.kind === 'kakao' || mapStyle() !== 'kakao' || found) return; // 찾아 놓은 곳을 보는 중이면 그대로 둔다
+  await redrawMap();
+  if (currentHash === '#settings') renderSettings();
 }
 /** 실제로 검색이 되는 키만 저장한다 */
 async function saveKakaoKey(form) {
@@ -2109,12 +2127,11 @@ async function start() {
     refreshList();
   };
   $('#region').onchange = refreshList;
-  let me;
   $('#btn-locate').onclick = async () => {
     try {
       const pos = await locate();
-      me?.remove();
-      me = map.dot(...pos);
+      showMe(pos);
+
       setMyPos(pos);
       map.view(...pos, 15);
     } catch (err) { toast(err.message.replace(' 지도를 탭해 주세요.', ' 잠시 뒤 다시 눌러 주세요.')); }
@@ -2149,7 +2166,9 @@ async function start() {
     return;
   }
   addEventListener('hashchange', onHashChange);
-  addEventListener('visibilitychange', () => { if (document.hidden) keepDraft(); else checkDay(); });
+  addEventListener('visibilitychange', () => { if (document.hidden) keepDraft(); else { checkDay(); retryKakao(); } });
+  addEventListener('online', () => retryKakao());
+  setInterval(retryKakao, 60000);
   currentHash = location.hash || '#map';
   trail = [currentHash];
   [pendingDraft = null] = await loadPhotos([DRAFT_ID]).catch(() => []);
