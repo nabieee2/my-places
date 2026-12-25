@@ -281,6 +281,15 @@ function touchSync(delay = 1500) {
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => runSync({ quiet: !syncAgain }), delay);
 }
+/** 로그인이 풀렸거나 며칠째 못 맞췄으면 한 번 알린다. 설정을 열기 전에는 알 수 없어서다. 직접 로그아웃했으면 말하지 않는다 */
+let syncWarned = false;
+function warnSync() {
+  if (syncWarned || !syncOn || !navigator.onLine || prefs.get('syncOut', '') || $('dialog[open]')) return;
+  const lost = syncServer && !syncUser;
+  if (!lost && !(syncError && Date.now() - syncAt > 3 * DAY)) return;
+  syncWarned = true;
+  toast(lost ? '로그인이 풀려서 다른 기기와 맞추지 못하고 있어요. 설정에서 다시 로그인해 주세요.' : '며칠째 다른 기기와 맞추지 못했어요. 설정에서 확인해 주세요.');
+}
 /** 앱을 켤 때. 맞추기를 쓰지 않는 기기에서는 아무것도 불러오지 않는다 */
 async function initSync() {
   const record = await syncRecord();
@@ -288,8 +297,9 @@ async function initSync() {
   syncAt = record?.at || 0;
   const wake = async (wide) => {
     if (!syncOn || document.hidden) return;
-    try { await loadServer(); } catch (err) { console.error(err); syncError = '인터넷이 연결되면 다시 맞춰요.'; drawSync(); return; }
+    try { await loadServer(); } catch (err) { console.error(err); syncError = '인터넷이 연결되면 다시 맞춰요.'; drawSync(); warnSync(); return; }
     await runSync({ wide });
+    warnSync();
   };
   addEventListener('online', () => wake(false));
   addEventListener('visibilitychange', () => wake(false));
@@ -302,6 +312,7 @@ async function startSync(btn) {
   btn.disabled = true;
   try {
     if (!syncUser) await syncServer.signIn(); // 누른 순간에 바로 열어야 창이 막히지 않는다
+    prefs.set('syncOut', '');
   } catch (err) {
     console.error(err);
     if (!/popup-closed|cancelled-popup/.test(err?.code)) toast(err?.code === 'auth/popup-blocked' ? '로그인 창이 막혔어요. 팝업을 허용하고 다시 눌러 주세요.' : '로그인하지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.');
@@ -342,6 +353,7 @@ async function startSync(btn) {
 /** 로그아웃. 이 기기의 기록은 그대로 둔다 */
 async function stopSync() {
   clearTimeout(syncTimer);
+  prefs.set('syncOut', '1');
   if (syncUser) { try { await loadServer(); await syncServer.signOut(); } catch (err) { console.error(err); } }
   syncUser = null;
   syncError = '';
@@ -354,10 +366,16 @@ function drawSync() {
   const note = $('#backup-note'); // 맞추기를 확인하기 전에 설정이 먼저 열려도 안내가 맞게 바뀐다
   if (note) note.textContent = syncOn ? '실수로 지운 것도 다른 기기에 똑같이 맞춰져요. 되돌릴 수 있게 가끔 백업 파일을 받아 두세요.' : '기록은 이 기기의 브라우저에만 저장돼요. 가끔 백업 파일을 받아 두세요.';
   const time = syncAt ? new Date(syncAt).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+  const lost = syncOn && syncServer && !syncUser && !prefs.get('syncOut', '');
+  const about = working ? '켜져 있어요. 기록을 고치면 로그인한 다른 기기에도 자동으로 들어가요.'
+    : lost ? '로그인이 풀려서 지금은 맞추지 못하고 있어요. 다시 로그인하면 그동안 바뀐 기록까지 이어서 맞춰요.'
+    : syncOn && !syncServer ? '로그인을 확인하는 중이에요.'
+    : syncOn ? '로그아웃해 두었어요. 다시 로그인하면 그동안 바뀐 기록까지 이어서 맞춰요.'
+    : '구글 계정으로 로그인하면 PC와 폰의 기록이 자동으로 같아져요. 기기마다 한 번씩만 하면 돼요.';
   const status = !working ? '' : syncBusy ? '맞추는 중…' : syncError || `마지막으로 맞춘 때: ${time}`;
   box.innerHTML = `
     <h2 class="text-lg font-bold">PC와 폰 맞추기</h2>
-    <p class="mt-1 text-sm leading-relaxed text-neutral-600">${working ? '켜져 있어요. 기록을 고치면 로그인한 다른 기기에도 자동으로 들어가요.' : '구글 계정으로 로그인하면 PC와 폰의 기록이 자동으로 같아져요. 기기마다 한 번씩만 하면 돼요.'}</p>
+    <p class="mt-1 text-sm leading-relaxed ${lost ? 'font-medium text-red-600' : 'text-neutral-600'}">${about}</p>
     ${status ? `<p role="status" class="mt-2 text-sm ${syncError && !syncBusy ? 'font-medium text-red-600' : 'text-neutral-500'}">${esc(status)}</p>` : ''}
     ${working ? `<p class="mt-1 break-all text-sm text-neutral-500">${esc(syncUser.email)}</p>
       <div class="mt-3 grid grid-cols-2 gap-2">
