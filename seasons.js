@@ -41,12 +41,26 @@ function seasonText(p) {
   const extra = monthsOf(p).filter((m) => !themes.includes(seasonOfMonth(m))); // 고른 계절에 이미 든 달은 다시 쓰지 않는다
   return [themes.map((t) => SEASONS[t]?.label).filter(Boolean).join(', '), monthRange(extra)].filter(Boolean).join(' · ');
 }
-/** "여수 4월", "봄"처럼 때를 섞어 써도 찾는다. "1월"로 11월인 곳이 나오지 않게 달은 따로 견준다 */
+/** 검색에 쓰는 종류 이름. "식당·카페"는 "식당"과 "카페" 어느 쪽으로도 찾는다 */
+const KIND_WORDS = { 축제: 'festival', 맛집: 'food', 호텔: 'stay' };
+const kindOf = (w) => KIND_WORDS[w] || Object.keys(CATS).find((k) => CATS[k].label === w || CATS[k].label.split('·').includes(w));
+/** "여수 4월", "봄", "여수 숙소"처럼 때나 종류를 섞어 써도 찾는다. "1월"로 11월인 곳이 나오지 않게 달은 따로 견준다.
+    "2025년"이나 "2025"는 그해에 다녀온 곳, "2025년 4월"은 그달에 다녀온 곳이다 */
 function matchesQuery(p, q) {
   const isMonth = (w) => /^([1-9]|1[0-2])월$/.test(w);
   const isName = (w) => Object.values(SEASONS).some((s) => s.label === w);
-  const words = q.trim().split(/\s+/).filter(Boolean);
+  const isYear = (w) => /^(19|20)\d\d년?$/.test(w);
   const written = [p.name, p.region, p.summary, p.memo, p.when || ''];
+  let words = q.trim().split(/\s+/).filter(Boolean);
+  const years = words.filter(isYear);
+  if (years.length) {
+    const months = words.filter(isMonth);
+    const went = visitsOf(p).some((d) => years.some((y) => d.startsWith(y.slice(0, 4))) && (!months.length || months.includes(`${Number(d.slice(5, 7))}월`)));
+    if (!went && !textMatches(written, [...years, ...months].join(' '))) return false;
+    words = words.filter((w) => !isYear(w) && !isMonth(w));
+  }
+  if (!words.every((w) => !kindOf(w) || p.category === kindOf(w) || textMatches(written, w))) return false;
+  words = words.filter((w) => !kindOf(w));
   const onTime = words.filter((w) => isMonth(w) || isName(w)).every((w) => {
     const key = isMonth(w) ? w.slice(0, -1) : Object.keys(SEASONS).find((k) => SEASONS[k].label === w);
     return inSeason(p, key) || (isMonth(w) ? new RegExp(`(^|[^0-9])${w}`).test(written.join('\n')) : textMatches(written, w));
@@ -117,7 +131,7 @@ async function toggleFav(btn) {
   const p = findPlace(btn.dataset.fav);
   if (!p || !await patchPlace(p.id, { fav: !p.fav })) return;
   const box = document.createElement('div');
-  box.innerHTML = favButton(findPlace(p.id), '');
+  box.innerHTML = favButton(findPlace(p.id), btn.classList.contains('mr-1') ? 'mr-1' : '');
   btn.replaceWith(box.firstElementChild);
   renderMarkers();
   toast(findPlace(p.id).fav ? '주요 장소로 표시했어요' : '주요 장소에서 뺐어요');
