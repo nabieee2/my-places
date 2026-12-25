@@ -477,13 +477,13 @@ function recordedAt(name, lat, lng, list = places.filter((p) => !p.preset), stri
 /** 지도에서 찾은 곳이 이미 앱에 있으면 그 장소. 내 기록이 먼저다 */
 const placeAt = (r) => recordedAt(r.name, r.lat, r.lng, ownPlaces(), true) || recordedAt(r.name, r.lat, r.lng, places, true);
 const showPanel = (html) => { $('#map-results').innerHTML = `<div class="max-h-[45vh] overflow-y-auto rounded-2xl bg-white shadow-lg">${html}</div>`; };
-function showHits() {
+function showHits(note = '') { // note: 목록 아래에 덧붙이는 안내
   const row = (i, name, sub, tag) => `<li><button type="button" data-hit="${i}" class="w-full px-4 py-3 text-left active:bg-neutral-50">
     <span class="flex items-center gap-2"><span class="truncate font-medium">${esc(name)}</span>${tag ? `<span class="shrink-0 text-sm text-neutral-500">${tag}</span>` : ''}</span>
     <span class="block truncate text-sm text-neutral-500">${esc(sub)}</span></button></li>`;
   showPanel(`<ul class="divide-y divide-neutral-100">${mapHits.map(({ place: p, r }, i) => (p
     ? row(i, p.name, [p.region, CATS[p.category].label].filter(Boolean).join(' · '), p.preset ? '가볼 만한 곳' : '내 기록')
-    : row(i, r.name, r.sub, r.approx ? '근처' : r.category ? CATS[r.category].label : ''))).join('')}</ul>`);
+    : row(i, r.name, r.sub, r.approx ? '근처' : r.category ? CATS[r.category].label : ''))).join('')}</ul>${note && `<p class="border-t border-neutral-100 px-4 py-3 text-sm text-neutral-500">${note}</p>`}`);
 }
 async function searchMap() {
   const input = $('#map-q');
@@ -493,24 +493,28 @@ async function searchMap() {
   const isCurrent = () => no === mapSearchNo;
   input.blur(); // 키보드를 내려 결과가 보이게
   select(null);
-  showPanel('<p class="px-4 py-3 text-sm text-neutral-500">찾는 중…</p>');
   // "여수 향일암"처럼 지역을 함께 써도 내 기록을 찾는다
   const words = q.split(' ').length;
   const mine = places.filter((p) => (!p.preset || isNewSpot(p)) && textMatches(words > 1 ? [p.region, p.name] : [p.name], q))
     .sort((a, b) => Boolean(a.preset) - Boolean(b.preset));
   const own = mine.filter((p) => !p.preset).length;
   mine.splice(Math.max(5, Math.min(own, 30))); // 내 기록은 빠뜨리지 않고, 기본 장소는 자리가 남을 때만
+  // 내 기록은 인터넷을 기다리지 않고 먼저 보여 준다
+  mapHits = mine.map((place) => ({ place }));
+  if (mine.length) showHits('다른 곳도 찾는 중…'); else showPanel('<p class="px-4 py-3 text-sm text-neutral-500">찾는 중…</p>');
   let rows = [];
   let failed = false;
   try { rows = await findPlaces(q, isCurrent, map.zoom() >= 12 ? map.center() : null); } catch (err) { console.error(err); failed = true; }
-  if (!isCurrent() || selectedId) return; // 기다리는 동안 다른 핀을 눌렀다
+  if (!isCurrent() || (selectedId && !fromHits)) return; // 기다리는 동안 다른 핀을 눌렀다
+  const top = $('#map-results > div')?.scrollTop || 0;
   const fresh = [];
   for (const r of rows) {
     const place = r.name && placeAt(r);
     if (!place) fresh.push({ r }); else if (!mine.includes(place)) mine.push(place);
   }
   mapHits = [...mine.map((place) => ({ place })), ...fresh];
-  if (mapHits.length) showHits();
+  if (selectedId) { renderCard(); return; } // 먼저 나온 내 기록을 열어 보는 중이면 '다시 보기'에만 더한다
+  if (mapHits.length) { showHits(failed ? '인터넷 연결이 안 되어 앱에 있는 곳만 찾았어요' : ''); $('#map-results > div').scrollTop = top; }
   else showPanel(`<p class="px-4 py-3 text-sm text-neutral-500">${failed ? '검색하지 못했어요. 인터넷 연결을 확인해 주세요.' : '결과가 없어요. 다른 이름이나 주소로 찾아 보세요.'}</p>`);
 }
 const TAP_ZOOM = 14; // 장소 이름이 지도에 보이기 시작하는 단계
@@ -1154,7 +1158,7 @@ async function geocode(q) {
   lastSearch = Math.max(Date.now(), lastSearch + 1100);
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   const params = new URLSearchParams({ q, format: 'jsonv2', limit: '5', addressdetails: '1', 'accept-language': 'ko' });
-  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`);
+  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, { signal: AbortSignal.timeout?.(10000) }); // 신호가 약해도 끝없이 기다리지 않는다
   if (!res.ok) throw new Error(`search ${res.status}`);
   return res.json();
 }
