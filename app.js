@@ -948,7 +948,7 @@ async function offerDraft() {
 }
 
 const segment = (name, options, value, cols = options.length) => `
-  <div class="grid gap-2" style="grid-template-columns:repeat(${cols},minmax(0,1fr))" role="radiogroup">
+  <div class="grid gap-2" style="grid-template-columns:repeat(auto-fit,minmax(max(4rem,(100% - ${(cols - 1) * 0.5 + 0.1}rem)/${cols}),1fr))" role="radiogroup">
     ${options.map(([v, label]) => `<label class="cursor-pointer">
       <input type="radio" name="${name}" value="${v}" ${v === value ? 'checked' : ''} class="peer sr-only">
       <span class="flex h-11 items-center justify-center rounded-xl bg-neutral-100 text-sm font-medium text-neutral-600 peer-checked:bg-neutral-900 peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-neutral-400">${label}</span>

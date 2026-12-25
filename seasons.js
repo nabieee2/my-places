@@ -247,7 +247,7 @@ function chooseSeason(key) {
   const dlg = $('#dialog');
   dlg.innerHTML = `
     <h2 id="dialog-title" class="text-lg font-semibold">${seasonTitle(key)}</h2>
-    <div class="mt-3 grid grid-cols-2 gap-2">
+    <div class="mt-3 grid gap-2" style="grid-template-columns:repeat(auto-fit,minmax(7rem,1fr))">
       <select aria-label="지역" class="h-11 min-w-0 rounded-xl bg-neutral-100 px-3 text-base outline-none focus:ring-2 focus:ring-neutral-900"></select>
       <input type="search" placeholder="이름 검색" aria-label="장소 검색" class="h-11 min-w-0 ${inputCls}">
     </div>
