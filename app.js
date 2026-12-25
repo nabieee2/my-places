@@ -1400,8 +1400,10 @@ async function saveForm(form) {
     if (!ok || draft !== d || d.busy) return;
   }
 
-  if (!visited && d.base && !isWish(d.base) && (visitsOf(d.base).length || d.base.rating || d.base.revisit)) {
-    const ok = await ask('가고 싶은 곳으로 바꿀까요?', `다녀온 날${visitsOf(d.base).length ? ` ${visitsOf(d.base).length}일` : ''}과 평점이 지워지고 되돌릴 수 없어요.`, [
+  const wiped = !visited && d.base && !isWish(d.base) && (visitsOf(d.base).length || d.base.rating || d.base.revisit) ? { ...d.base } : null;
+  const canUndo = wiped && d.photos.map((p) => p.id).join() === wiped.photos.join(); // 사진까지 바꿨으면 예전 모습으로 온전히 돌릴 수 없다
+  if (wiped) {
+    const ok = await ask('가고 싶은 곳으로 바꿀까요?', `다녀온 날${visitsOf(d.base).length ? ` ${visitsOf(d.base).length}일` : ''}과 평점이 지워져요. ${canUndo ? '저장한 직후 잠깐 동안만 되돌릴 수 있어요.' : '사진도 함께 바꿔서 되돌릴 수 없어요.'}`, [
       { label: '그만두기', value: null, style: 'primary' }, { label: '지우고 바꾸기', value: true, style: 'danger' }]);
     if (!ok || draft !== d || d.busy) return;
   }
@@ -1447,7 +1449,7 @@ async function saveForm(form) {
     protectStorage();
     await reload();
     await dropTwins();
-    toast(course ? '코스에 담았어요' : '저장했어요');
+    toast(course ? '코스에 담았어요' : '저장했어요', canUndo ? () => undoMany([wiped], now) : null);
     if (course) leaveTo(`#course-edit/${course.id}`); else if (d.base) leaveTo(`#detail/${place.id}`); else showOnMap(place, true);
   } catch (err) {
     saveError(err);

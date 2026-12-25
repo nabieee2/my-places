@@ -306,16 +306,25 @@ function renderCourse(id) {
     if (act === 'done') {
       c.status = 'done';
       await saveCourse(c);
-      toast('다녀온 코스로 옮겼어요');
-      await visitStops(c);
+      const back = () => planAgain(c.id);
+      if (!await visitStops(c, back)) toast('다녀온 코스로 옮겼어요', back);
       if (currentHash === `#course/${c.id}`) render();
     }
   };
 }
 
+/** '이 코스 다녀왔어요'를 되돌린다 */
+async function planAgain(id) {
+  const c = findCourse(id);
+  if (!c) return;
+  c.status = 'plan';
+  await saveCourse(c);
+  if (currentHash === '#courses' || currentHash.endsWith(`/${id}`)) render();
+  toast('계획 중으로 되돌렸어요');
+}
 const askedVisits = new Set(); // '그대로 두기'를 고른 코스를 앱을 켜 둔 동안 다시 묻지 않는다
-/** 다녀온 코스의 장소에 다녀온 날을 남긴다. 가고 싶은 곳은 다녀온 곳으로 바꾸고, 날짜는 코스 날짜가 지났을 때만 넣는다 */
-async function visitStops(c) {
+/** 다녀온 코스의 장소에 다녀온 날을 남긴다. 가고 싶은 곳은 다녀온 곳으로 바꾸고, 날짜는 코스 날짜가 지났을 때만 넣는다. 바꿨으면 true. back: 되돌릴 때 함께 할 일 */
+async function visitStops(c, back = null) {
   const dates = new Map();
   c.days.forEach((ids, day) => ids.forEach((id) => {
     const p = findPlace(id);
@@ -329,7 +338,7 @@ async function visitStops(c) {
     if (isWish(p) || (date && !visitsOf(p).includes(date))) dates.set(id, [...(dates.get(id) || []), date]);
   }));
   const key = `${c.id}/${c.start}/${[...dates.keys()]}`;
-  if (!dates.size || askedVisits.has(key)) return;
+  if (!dates.size || askedVisits.has(key)) return false;
   const stops = [...dates.keys()].map(findPlace);
   const wishes = stops.filter(isWish);
   const names = (list) => `'${list.slice(0, 3).map((p) => p.name).join(', ')}'${list.length > 3 ? ` 외 ${list.length - 3}곳` : ''}`;
@@ -339,8 +348,9 @@ async function visitStops(c) {
       { label: '다녀온 곳으로 바꾸기', value: true, style: 'primary' }, { label: '그대로 두기', value: null }])
     : ask(`${more}곳에 이번에 간 날을 남길까요?`, `${names(stops)}의 다녀온 날에 코스 날짜가 더해져요.`, [
       { label: '날짜 남기기', value: true, style: 'primary' }, { label: '그대로 두기', value: null }]));
-  if (!ok) { askedVisits.add(key); return; }
+  if (!ok) { askedVisits.add(key); return false; }
   const now = Date.now();
+  const before = [...dates.keys()].map(findPlace).filter(Boolean).map((p) => ({ ...p }));
   const changed = [...dates].filter(([id]) => findPlace(id)).map(([id, days]) => {
     const p = findPlace(id);
     return { ...p, status: 'visited', preset: false, ...withVisits([...(isWish(p) ? [] : visitsOf(p)), ...days]), updatedAt: now };
@@ -349,8 +359,9 @@ async function visitStops(c) {
     await tx('readwrite', (store) => { changed.forEach((p) => store.put(p)); });
     changed.forEach((p) => Object.assign(findPlace(p.id), p));
     renderMarkers();
-    toast(wishes.length ? `${wishes.length}곳을 다녀온 곳으로 바꿨어요` : `${more}곳에 다녀온 날을 남겼어요`);
-  } catch (err) { saveError(err); }
+    toast(wishes.length ? `${wishes.length}곳을 다녀온 곳으로 바꿨어요` : `${more}곳에 다녀온 날을 남겼어요`, async () => { if (back) await back(); else askedVisits.add(key); await undoMany(before, now); });
+    return true;
+  } catch (err) { saveError(err); return false; }
 }
 /* ---------- 코스 편집 ---------- */
 function renderCourseEdit(id) {
@@ -498,7 +509,8 @@ async function sortDay(c, day, refresh, btn) {
   refresh();
   toast(!byRoad ? `찻길을 못 찾아 직선거리로 정리했어요. ${kmText(was)} → ${kmText(now)}`
     : was < NO_ROAD ? `차로 ${timeText(was)} → ${timeText(now)}` : '빠른 순서로 정리했어요');
-}/** 하루의 맨 위/아래에서 더 움직이면 앞날/다음 날로 넘어간다 */
+}
+/** 하루의 맨 위/아래에서 더 움직이면 앞날/다음 날로 넘어간다 */
 function moveStop(c, day, i, dir) {
   const [id] = c.days[day].splice(i, 1);
   if (dir === 'up') {
