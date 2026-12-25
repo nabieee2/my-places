@@ -392,12 +392,17 @@ function renderCourseEdit(id) {
 
   el.oninput = (e) => {
     const key = { 'course-name': 'name', 'course-start': 'start', 'course-memo': 'memo', 'course-status': 'status' }[e.target.name];
-    if (!key) return;
+    if (!key || (key === 'start' && halfDate(e.target))) return;
     c[key] = key === 'name' ? e.target.value.trim() : e.target.value;
     saveCourse(c);
     if (key === 'status' && c.status === 'done' && c.start) visitStops(c);
     if (key === 'start') { renderCourseDays(c); showRoads(c); }
-
+  };
+  $('[name=course-start]', el).onblur = (e) => {
+    if (!halfDate(e.target)) return;
+    e.target.value = ''; // 적다 만 칸은 비워야 다시 채워진다
+    e.target.value = c.start;
+    toast(c.start ? '날짜를 끝까지 적지 않아 전 날짜로 두었어요' : '날짜를 끝까지 적지 않아 비워 두었어요');
   };
   el.onclick = async (e) => {
     const btn = e.target.closest('button[data-act]');
@@ -435,6 +440,8 @@ function renderCourseEdit(id) {
     refresh();
   };
 }
+/** 적다 만 날짜인지. 연도를 적는 동안에는 0002년처럼 잠깐 지나가는 값도 나온다 */
+const halfDate = (input) => input.validity.badInput || (input.value !== '' && !/^(19|20)\d\d-/.test(input.value));
 async function undoCourse(c) {
   const back = { ...c, days: c.days.map((d) => d.filter(findPlace)), updatedAt: Date.now() }; // 그 사이 지운 장소는 뺀다
   try {
