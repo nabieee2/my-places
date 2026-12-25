@@ -237,7 +237,7 @@ function drawCourse(c) {
       cls: 'pin',
       title: p.name,
       onTap: () => toast(p.name),
-      html: `<svg width="32" height="40" viewBox="0 0 32 40"><path d="M16 39C10 31 2 24 2 15.500a14 14 0 0 1 28 0C30 24 22 31 16 39Z" fill="${CATS[p.category].color}" stroke="#fff" stroke-width="2"/><text x="16" y="20.500" text-anchor="middle" font-size="${label.length > 2 ? 10 : 14}" font-weight="700" fill="#fff">${label}</text></svg>`,
+      html: `<svg width="32" height="40" viewBox="0 0 32 40">${pinBack(CATS[p.category].color)}<text x="16" y="20.500" text-anchor="middle" font-size="${label.length > 2 ? 10 : 14}" font-weight="700" fill="#fff">${label}</text></svg>`,
     }));
   });
   courseMap.fit([...stops, ...(road || [])], [50, 30, 20, 30], 15);
@@ -401,13 +401,13 @@ function renderCourseEdit(id) {
     }
     if (act === 'pick') { pickStops(c, day, refresh); return; }
     if (act === 'delete') {
-      const ok = await ask('이 코스를 삭제할까요?', '코스만 지워지고, 담긴 장소 기록은 그대로 남아요.', [
+      const ok = await ask('이 코스를 삭제할까요?', '코스만 지워지고, 담긴 장소 기록은 그대로 남아요. 지운 직후 잠깐 동안만 되돌릴 수 있어요.', [
         { label: '삭제', value: true, style: 'danger' }, { label: '취소', value: null }]);
       if (!ok) return;
       try {
         await tx('readwrite', (_, __, store) => store.delete(c.id));
         courses = courses.filter((x) => x !== c);
-        toast('코스를 삭제했어요');
+        toast('코스를 삭제했어요', () => undoCourse(c));
         replaceHash('#courses');
       } catch (err) { saveError(err); }
       return;
@@ -423,6 +423,15 @@ function renderCourseEdit(id) {
     saveCourse(c);
     refresh();
   };
+}
+async function undoCourse(c) {
+  const back = { ...c, days: c.days.map((d) => d.filter(findPlace)), updatedAt: Date.now() }; // 그 사이 지운 장소는 뺀다
+  try {
+    await tx('readwrite', (_, __, store) => { store.put(back); });
+    if (!findCourse(back.id)) courses.push(back);
+    if (currentHash === '#courses') renderCourses();
+    toast('되돌렸어요');
+  } catch (err) { saveError(err); }
 }
 /* ---------- 빠른 순서로 정리 ---------- */
 let lastSort = null; // 되돌리기용 { c, day, before }. 다른 것을 바꾸면 사라진다

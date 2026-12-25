@@ -72,12 +72,23 @@ const icon = (name, cls = 'h-6 w-6') =>
 const ratingLabel = (n) => `<span class="whitespace-nowrap ${!n ? 'text-neutral-500' : n > 3 ? 'font-semibold text-neutral-900' : 'font-medium text-neutral-600'}">${RATINGS[n] || '평점 없음'}</span>`;
 
 let toastTimer;
-function toast(msg) {
+/** undo가 있으면 '되돌리기' 버튼을 함께 잠깐 더 오래 보여 준다 */
+function toast(msg, undo = null) {
   const el = $('#toast');
+  const hide = () => { el.style.opacity = 0; el.style.pointerEvents = 'none'; $('button', el)?.remove(); };
   el.textContent = msg;
   el.style.opacity = 1;
+  el.style.pointerEvents = undo ? 'auto' : 'none';
+  if (undo) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = '-my-3 ml-2 h-11 px-2 font-semibold underline underline-offset-4';
+    btn.textContent = '되돌리기';
+    btn.onclick = () => { clearTimeout(toastTimer); hide(); undo(); };
+    el.append(btn);
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.style.opacity = 0; }, 3000);
+  toastTimer = setTimeout(hide, undo ? 10000 : 3000);
 }
 
 /** 버튼을 고르면 value, 닫으면 null */
@@ -196,6 +207,11 @@ const PIN_MARKS = { // 핀 가운데 그림
 };
 /** 핀 가운데 그림 고르기: 별을 누른 곳은 별, 가고 싶은 곳은 하트, 다녀온 곳은 체크 */
 const pinMark = (p) => (p.fav ? 'star' : p.preset ? 'dot' : isWish(p) ? 'heart' : 'check');
+/** 내 기록 핀의 바탕. 코스의 번호 핀도 함께 쓴다 */
+const pinBack = (color) => `<path d="${PIN_BODY}" fill="${color}" stroke="${color}" stroke-width="2"/>
+      <path d="M27.500 8C28 18 21 26.500 9.500 28.500L16 37.500C21.500 30 29 23.500 29 15.500 29 12.500 28.500 10 27.500 8Z" fill="#000" opacity=".12"/>
+      <path d="M4.700 15.500A11.300 11.300 0 0 1 15 4.300" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="2" stroke-linecap="round"/>
+      <path d="${PIN_BODY}" fill="none" stroke="#000" stroke-opacity=".28" stroke-width="2"/>`;
 /** 핀 모양. 지도의 pin()에 넘길 { html, cls }. 색은 종류를 나타내고, 기본 장소는 흰 핀이라 내 기록과 구분된다 */
 function pinShape(category, mark, selected, spot = false) {
   const { color } = CATS[category];
@@ -203,10 +219,7 @@ function pinShape(category, mark, selected, spot = false) {
   const line = mark === 'check';
   const body = spot
     ? `<path d="${PIN_BODY}" fill="#fff" stroke="${color}" stroke-width="2"/><g fill="${color}">${shape}</g>`
-    : `<path d="${PIN_BODY}" fill="${color}" stroke="${color}" stroke-width="2"/>
-      <path d="M27.500 8C28 18 21 26.500 9.500 28.500L16 37.500C21.500 30 29 23.500 29 15.500 29 12.500 28.500 10 27.500 8Z" fill="#000" opacity=".12"/>
-      <path d="M4.700 15.500A11.300 11.300 0 0 1 15 4.300" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="2" stroke-linecap="round"/>
-      <path d="${PIN_BODY}" fill="none" stroke="#000" stroke-opacity=".28" stroke-width="2"/>
+    : `${pinBack(color)}
       <g fill="none" stroke="#000" stroke-opacity=".28" stroke-width="${line ? 6.500 : 2.500}">${shape}</g>
       <g fill="#fff" stroke="#fff" stroke-width="${line ? 4 : 0}">${shape}</g>`;
   return { cls: `pin${selected ? ' selected' : ''}`, html: `<svg width="32" height="40" viewBox="0 0 32 40">${body}</svg>` };
@@ -714,21 +727,38 @@ async function renderDetail(id, isCurrent) {
     if (act === 'delete') {
       const used = coursesWithout(p.id);
       const note = used.length ? ` 코스 '${used[0].name || '이름 없는 코스'}'${used.length > 1 ? ` 외 ${used.length - 1}개` : ''}에서도 빠져요.` : '';
-      const ok = await ask('이 기록을 삭제할까요?', `'${p.name}'${p.preset ? ' 기본 장소를 지워요. 설정에서 초기화하면 다시 생겨요.' : '의 내용과 사진이 지워지고 되돌릴 수 없어요.'}${note}`, [
+      const ok = await ask('이 기록을 삭제할까요?', `'${p.name}'${p.preset ? ' 기본 장소를 지워요. 설정에서 초기화하면 다시 생겨요.' : '의 내용과 사진이 지워져요. 지운 직후 잠깐 동안만 되돌릴 수 있어요.'}${note}`, [
         { label: '삭제', value: true, style: 'danger' }, { label: '취소', value: null }]);
       if (!ok) return;
       try {
+        const lost = { place: findPlace(p.id) || p, photos: await loadPhotos(p.photos), courses: courses.filter((c) => c.days.flat().includes(p.id)) };
+        const left = coursesWithout(p.id);
         await tx('readwrite', (store, ph, courseStore) => {
           store.delete(p.id);
           p.photos.forEach((x) => ph.delete(x));
-          coursesWithout(p.id).forEach((c) => courseStore.put(c));
+          left.forEach((c) => courseStore.put(c));
         });
         await reload();
-        toast('삭제했어요');
+        toast('삭제했어요', () => undoDelete(lost, left));
         goBack();
       } catch (err) { saveError(err); }
     }
   };
+}
+/** 방금 지운 장소를 사진과 함께 되살린다. 코스는 지운 뒤에 고치지 않았을 때만 원래대로 돌린다 */
+async function undoDelete({ place, photos, courses: before }, after) {
+  const now = Date.now();
+  const back = before.filter((c) => findCourse(c.id)?.updatedAt === after.find((x) => x.id === c.id)?.updatedAt);
+  try {
+    await tx('readwrite', (store, photoStore, courseStore) => {
+      store.put({ ...place, updatedAt: place.updatedAt && now }); // 손대지 않은 기본 장소는 0 그대로 둔다
+      photos.forEach((x) => photoStore.put(x));
+      back.forEach((c) => courseStore.put({ ...c, updatedAt: now }));
+    });
+    await reload();
+    if (!draft && currentHash !== '#map') render();
+    toast('되돌렸어요');
+  } catch (err) { saveError(err); }
 }
 /** replace: 지금 화면(저장을 마친 입력 화면)을 뒤로 가기에 남기지 않는다 */
 function showOnMap(p, replace = false) {
@@ -1385,12 +1415,12 @@ async function saveForm(form) {
 function protectStorage() { navigator.storage?.persist?.().catch(() => {}); }
 
 const DAY = 86400000;
-/** 백업하지 않은 변경이 2주 넘게 쌓였으면 알린다. 미루면 일주일 뒤에 다시 */
+/** 백업하지 않은 변경이 2주 넘게 쌓였으면 알린다. 미루면 일주일 뒤에 다시. 서버에도 기록이 있으면 한 달에 한 번만 */
 async function remindBackup() {
   const last = Number(prefs.get('lastBackup', 0));
   const waiting = [...places, ...courses].filter((x) => x.updatedAt > last);
   const oldest = waiting.reduce((min, x) => Math.min(min, x.updatedAt), Infinity);
-  if (Date.now() - oldest < 14 * DAY || Date.now() - Number(prefs.get('remindedAt', 0)) < 7 * DAY) return;
+  if (Date.now() - oldest < (syncOn ? 30 : 14) * DAY || Date.now() - Number(prefs.get('remindedAt', 0)) < (syncOn ? 30 : 7) * DAY) return;
   prefs.set('remindedAt', Date.now());
   const ok = await ask('백업할 때가 됐어요', `${last ? '지난 백업 뒤에 바뀐' : '아직 백업하지 않은'} 기록이 있어요. ${syncOn ? '잘못 지운 것도 다른 기기에 똑같이 맞춰지니, 백업 파일이 있어야 되돌릴 수 있어요.' : '기록은 이 기기에만 있어서, 기기를 잃어버리면 되찾을 수 없어요.'}`, [
     { label: '지금 백업하기', value: true, style: 'primary' }, { label: '나중에', value: null }]);
@@ -1421,7 +1451,7 @@ function renderSettings() {
       <section>
         <h2 class="text-lg font-bold">백업</h2>
         <p id="backup-note" class="mt-1 text-sm leading-relaxed text-neutral-600"></p>
-        <p class="mt-2 text-sm ${places.length && changed ? 'font-medium text-red-600' : 'text-neutral-500'}">
+        <p class="mt-2 text-sm ${places.length && changed && !syncOn ? 'font-medium text-red-600' : 'text-neutral-500'}">
           ${last ? `마지막 백업: ${esc(new Date(last).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }))}` : '아직 백업한 적이 없어요'}${last && changed ? ' · 이후 바뀐 기록이 있어요' : ''}</p>
         <div class="mt-4 flex flex-col gap-2">
           <button type="button" data-act="export" ${places.length ? '' : 'disabled'} class="h-12 rounded-xl bg-neutral-900 font-medium text-white disabled:opacity-40">백업 파일 내보내기</button>
@@ -1922,6 +1952,7 @@ async function render() {
   const view = { map: 'map', list: 'list', season: 'season', add: 'form', edit: 'form', visit: 'form', detail: 'detail', settings: 'settings',
     courses: 'course', course: 'course', 'course-edit': 'course' }[name] || 'map';
   if (!$('#view-course').hidden) courseScroll = { hash: shownHash, top: $('#view-course').scrollTop };
+  const detailTop = shownHash === currentHash ? $('#view-detail').scrollTop : 0; // 다른 기기의 기록을 받아 다시 그릴 때는 보던 자리에 둔다
   shownHash = currentHash;
   if (!$('#view-list').hidden) listScroll = $('#view-list').scrollTop;
   if (!$('#view-season').hidden) seasonScroll = $('#view-season').scrollTop;
@@ -1938,7 +1969,7 @@ async function render() {
       if (name === 'courses') renderCourses(); else if (name === 'course') renderCourse(id); else renderCourseEdit(id);
       el.scrollTop = courseScroll.hash === currentHash ? courseScroll.top : 0;
     }
-    if (view === 'detail') { $('#view-detail').innerHTML = ''; await renderDetail(id, isCurrent); $('#view-detail').scrollTop = 0; }
+    if (view === 'detail') { $('#view-detail').innerHTML = ''; await renderDetail(id, isCurrent); if (isCurrent()) $('#view-detail').scrollTop = detailTop; }
     if (view === 'form') {
       if (name === 'add') await renderForm(null, false, isCurrent, findCourse(id), Number(extra) || 0);
       else await renderForm(id, name === 'visit', isCurrent);
@@ -2045,6 +2076,7 @@ async function start() {
   currentHash = location.hash || '#map';
   trail = [currentHash];
   [pendingDraft = null] = await loadPhotos([DRAFT_ID]).catch(() => []);
+  syncOn = Boolean(await syncRecord().catch(() => null)); // 설정과 백업 알림의 글이 처음부터 맞게 나오게
   render();
   if (places.length) protectStorage();
   if (pendingDraft) offerDraft(); else if (currentHash === '#map') remindBackup();
