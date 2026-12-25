@@ -145,10 +145,20 @@ function openDB() {
     req.onerror = () => reject(req.error);
   });
 }
-/** 트랜잭션 하나로 묶어 실행. 일부만 저장되는 일이 없다. */
+let reopening = null;
+/** 트랜잭션 하나로 묶어 실행. 일부만 저장되는 일이 없다. 휴대폰이 뒤에 있던 앱의 저장소 연결을 끊었으면 다시 열어 한 번 더 한다 */
 function tx(mode, fn) {
+  const begin = () => db.transaction(['places', 'photos', 'courses'], mode);
+  let t;
+  try { t = begin(); } catch (err) {
+    if (err.name !== 'InvalidStateError') return Promise.reject(err);
+    reopening ??= openDB().then((fresh) => { db = fresh; }).finally(() => { reopening = null; });
+    return reopening.then(() => runTx(begin(), mode, fn));
+  }
+  return runTx(t, mode, fn);
+}
+function runTx(t, mode, fn) {
   return new Promise((resolve, reject) => {
-    const t = db.transaction(['places', 'photos', 'courses'], mode);
     const out = fn(t.objectStore('places'), t.objectStore('photos'), t.objectStore('courses'));
     t.oncomplete = () => { resolve(out instanceof IDBRequest ? out.result : out); if (mode === 'readwrite') touchSync(); };
     t.onabort = () => reject(t.error);

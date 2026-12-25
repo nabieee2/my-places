@@ -2,7 +2,7 @@
 // 앱 파일: 인터넷 우선(항상 최신), 안 되면 저장본
 // 외부 라이브러리: 버전이 고정돼 있어 저장본 우선
 // 지도 타일: 한 번 본 지역만 저장 (최대 TILE_LIMIT장)
-const V = 32; // index.html의 ?v= 와 같게
+const V = 33; // index.html의 ?v= 와 같게
 const SHELL = `places-shell-v${V}`;
 const TILES = 'places-tiles-v1';
 const TILE_LIMIT = 400;
@@ -17,7 +17,7 @@ const TAILWIND = 'https://cdn.tailwindcss.com/3.4.17'; // CORS 미지원이라 n
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL);
-    await cache.addAll([...LOCAL, ...LIBS]);
+    await cache.addAll([...LOCAL.map((x) => new Request(x, { cache: 'reload' })), ...LIBS]); // 브라우저가 들고 있던 예전 파일을 넣지 않는다
     await cache.put(TAILWIND, await fetch(TAILWIND, { mode: 'no-cors' }));
     await self.skipWaiting();
   })());
