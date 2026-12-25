@@ -324,6 +324,7 @@ function select(id) {
   clearFound();
   const results = $('#map-results');
   if (results) results.innerHTML = '';
+  fromHits = false;
   const prev = selectedId;
   selectedId = id;
   if (id && !markers.has(id)) drawPins(); // 묶음 안에 있던 곳을 꺼내 보여 준다
@@ -424,12 +425,14 @@ function renderCard() {
   } else {
     box.innerHTML = '';
   }
+  if (fromHits && mapHits.length > 1 && (p || found)) box.insertAdjacentHTML('afterbegin', `<button type="button" data-hits class="mb-2 flex h-11 items-center rounded-full bg-white px-4 text-sm font-semibold shadow-md">‹ 찾은 곳 ${mapHits.length}곳 다시 보기</button>`);
 }
 /* ---------- 지도 검색 ---------- */
 let found = null; // 지도에서 찾아 놓은, 아직 기록하지 않은 곳 { r: 검색 결과, pin }
 let toRecord = null; // 기록 화면으로 넘길 { r, status }
 let mapHits = []; // 화면에 보이는 결과: { place } 또는 { r }
 let mapSearchNo = 0;
+let fromHits = false; // 여러 결과 가운데 하나를 열어 본 것인지. 카드에 '다른 결과'를 보여 준다
 
 function clearFound() {
   found?.pin.remove();
@@ -477,7 +480,9 @@ async function searchMap() {
   // "여수 향일암"처럼 지역을 함께 써도 내 기록을 찾는다
   const words = q.split(' ').length;
   const mine = places.filter((p) => (!p.preset || isNewSpot(p)) && textMatches(words > 1 ? [p.region, p.name] : [p.name], q))
-    .sort((a, b) => Boolean(a.preset) - Boolean(b.preset)).slice(0, 5);
+    .sort((a, b) => Boolean(a.preset) - Boolean(b.preset));
+  const own = mine.filter((p) => !p.preset).length;
+  mine.splice(Math.max(5, Math.min(own, 30))); // 내 기록은 빠뜨리지 않고, 기본 장소는 자리가 남을 때만
   let rows = [];
   let failed = false;
   try { rows = await findPlaces(q, isCurrent, map.zoom() >= 12 ? map.center() : null); } catch (err) { console.error(err); failed = true; }
@@ -529,17 +534,18 @@ async function searchTap(lat, lng, zoom, quiet) { // quiet: 카드를 닫으려�
   else showHits();
 }
 function openHit({ place, r }) {
-  if (place) { showOnMap(place); return; }
+  if (place) { showOnMap(place); fromHits = true; renderCard(); return; }
   select(null);
   found = { r, pin: map.pin(r.lat, r.lng, pinShape(r.category || 'etc', 'dot', true)) };
   map.view(r.lat, r.lng, Math.max(map.zoom(), 16));
+  fromHits = true;
   renderCard();
 }
 function initMapSearch() {
   const form = $('#map-search');
   if (!form) return; // 예전 index.html이 남아 있는 경우
   form.onsubmit = (e) => { e.preventDefault(); searchMap(); };
-  $('#map-q').oninput = (e) => { if (!e.target.value) { mapSearchNo++; $('#map-results').innerHTML = ''; clearFound(); renderCard(); } };
+  $('#map-q').oninput = (e) => { if (!e.target.value) { mapSearchNo++; $('#map-results').innerHTML = ''; fromHits = false; clearFound(); renderCard(); } };
   $('#map-results').onclick = (e) => {
     const btn = e.target.closest('[data-hit]');
     if (btn) openHit(mapHits[btn.dataset.hit]);
@@ -549,6 +555,12 @@ function initMapSearch() {
     if (spot) { showOnMap(spot); return; }
     if (e.target.closest('[data-choose]')) { chooseSeason(thisMonth()); return; }
     if (e.target.closest('[data-unfound]')) { select(null); return; }
+    if (e.target.closest('[data-hits]')) {
+      select(null);
+      mapHits = mapHits.filter((h) => h.r || findPlace(h.place.id)); // 그 사이 지운 곳은 뺀다
+      showHits();
+      return;
+    }
     const status = e.target.closest('[data-found]')?.dataset.found;
     if (!status || !found) return;
     toRecord = { r: found.r, status };
