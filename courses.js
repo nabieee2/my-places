@@ -276,7 +276,7 @@ function renderCourse(id) {
         <p class="text-sm font-medium text-neutral-500">${c.status === 'plan' ? '계획 중' : '다녀온 코스'}</p>
         <h1 class="mt-1 break-words text-2xl font-bold">${esc(courseName(c))}</h1>
         <p id="course-meta" class="mt-1 text-sm text-neutral-500"></p>
-        ${c.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(c.memo)}</p>` : ''}
+        ${c.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${richText(c.memo)}</p>` : ''}
       </div>
       ${c.days.map(dayHtml).join('')}
       ${n > 1 ? '<p class="text-sm leading-relaxed text-neutral-500">시간은 길이 막히지 않을 때 기준이고, 배를 기다리는 시간은 빠져 있어요. 길찾기를 누르면 카카오맵에서 지금 교통 상황으로 볼 수 있어요. 도로 자료 © OpenStreetMap</p>' : ''}

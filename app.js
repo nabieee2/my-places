@@ -28,6 +28,12 @@ const IMAGE_DATA = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** 메모 글. 전화번호와 인터넷 주소는 눌러서 열 수 있게 한다 */
+const richText = (s) => String(s ?? '').split(/(https?:\/\/[^\s<>"'가-힣]*[^\s<>"'가-힣.,!?)\]]|(?<![\d-])(?:0\d{1,3}-\d{3,4}-\d{4}|1[5-9]\d{2}-\d{4})(?![\d-]))/).map((part, i) => {
+  if (i % 2 === 0) return esc(part);
+  const web = part.startsWith('http');
+  return `<a href="${web ? esc(part) : `tel:${part}`}" ${web ? 'target="_blank" rel="noopener noreferrer"' : ''} class="break-all py-2 font-medium text-neutral-900 underline underline-offset-4">${esc(part)}</a>`;
+}).join('');
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 const today = () => {
   const d = new Date();
@@ -625,6 +631,15 @@ function renderRegions(el = $('#region'), list = places.filter(matches)) {
   el.innerHTML = `<option value="">모든 지역</option>${names.map((n) => `<option value="${esc(n)}">${esc(n)} (${count.get(n)})</option>`).join('')}`;
   el.value = chosen;
 }
+/** 찾는 곳이 지금 조건에 없을 때, 있는 곳으로 바로 가는 버튼 */
+function elsewhere(q, region) {
+  const count = (list) => list.filter((p) => !q || matchesQuery(p, q)).length;
+  const go = [];
+  if (region) go.push([filter, '모든 지역에서', count(places.filter(matches))]);
+  if (q && filter !== 'mine') go.push(['mine', "'내 기록'에서", count(ownPlaces())]);
+  if (q && filter !== 'spot') go.push(['spot', "'가볼 만한 곳'에서", count(places.filter(isNewSpot))]);
+  return go.filter(([, , n]) => n).map(([key, label, n]) => `<button type="button" data-go="${esc(key)}" class="mx-auto mt-3 block h-11 rounded-xl bg-neutral-100 px-5 font-medium text-neutral-900">${label} ${n}곳 보기</button>`).join('');
+}
 let listScroll = 0; // 장소를 보고 돌아왔을 때 이어 볼 자리
 function refreshList() { // 조건을 바꾸면 맨 위부터
   renderList();
@@ -645,7 +660,7 @@ function renderList() {
   $('#list').innerHTML = rows.length
     ? `<p class="px-4 pt-3 text-sm text-neutral-500">${rows.length}곳</p><ul class="divide-y divide-neutral-100">${rows.map((p) => `<li class="flex items-center"><a href="#detail/${esc(p.id)}" class="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 active:bg-neutral-50">${placeSummary(p, near ? nearText(p) : '')}</a>${favButton(p, 'mr-1')}</li>`).join('')}</ul>`
     : `<p class="px-4 py-16 text-center text-neutral-500">${places.length ? (filter === 'fav' && !places.some((p) => p.fav) ? '목록에서 별을 누르면<br>주요 장소로 여기에 모여요'
-      : filter === 'today' && !places.some(matches) ? '계절 화면의 장소 고르기에서<br>이번 달에 갈 곳을 골라 두세요' : filter === 'mine' && !ownPlaces().length ? '아직 기록한 곳이 없어요' : '조건에 맞는 기록이 없어요') : '아직 기록한 곳이 없어요'}</p>`;
+      : filter === 'today' && !places.some(matches) ? '계절 화면의 장소 고르기에서<br>이번 달에 갈 곳을 골라 두세요' : filter === 'mine' && !ownPlaces().length ? '아직 기록한 곳이 없어요' : '조건에 맞는 기록이 없어요') : '아직 기록한 곳이 없어요'}${elsewhere(q, region)}</p>`;
 }
 
 /* ---------- 상세 ---------- */
@@ -696,7 +711,7 @@ async function renderDetail(id, isCurrent) {
         : `<p class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"><span class="text-lg">${ratingLabel(p.rating)}</span></p>
            ${p.revisit ? '<p class="mt-2 text-sm font-medium text-neutral-700">또 가고 싶어요</p>' : ''}`}
       ${p.summary ? `<p class="mt-5 break-words text-lg leading-relaxed">${esc(p.summary)}</p>` : ''}
-      ${p.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${esc(p.memo)}</p>` : ''}
+      ${p.memo ? `<p class="mt-3 whitespace-pre-wrap break-words leading-relaxed text-neutral-600">${richText(p.memo)}</p>` : ''}
       ${isWish(p) ? '' : `<button type="button" data-act="visits" class="mt-5 block w-full rounded-xl bg-neutral-100 px-4 py-3 text-left active:bg-neutral-200">
         <span class="flex justify-between text-sm text-neutral-500"><span>다녀온 날${tripsOf(p).length > 1 ? ` · ${tripsOf(p).length}번` : ''}</span><span class="font-medium text-neutral-900">${visitsOf(p).length ? '또 갔어요' : '적기'}</span></span>
         ${visitsOf(p).length ? `<span class="mt-1 block font-medium leading-relaxed">${tripsOf(p).reverse().map((d) => `<span class="inline-block whitespace-nowrap pr-3">${tripText(d)}</span>`).join('')}</span>` : ''}</button>`}
@@ -948,7 +963,7 @@ async function renderForm(id, markVisited, isCurrent, course = null, day = 0) {
       <div class="flex flex-col gap-2">
         <label class="flex flex-col gap-2"><span class="text-sm font-medium">지역</span>
           <input name="region" maxlength="20" autocomplete="off" placeholder="예: 여수, 부산" value="${esc(base?.region)}" class="h-12 ${inputCls}"></label>
-        ${regions.length ? `<div class="no-bar flex gap-2 overflow-x-auto">${regions.map((r) => `<button type="button" data-region="${esc(r)}" class="h-9 shrink-0 rounded-full px-3 text-sm text-neutral-600 ring-1 ring-neutral-200">${esc(r)}</button>`).join('')}</div>` : ''}
+        ${regions.length ? `<div class="no-bar flex gap-2 overflow-x-auto">${regions.map((r) => `<button type="button" data-region="${esc(r)}" class="h-11 shrink-0 rounded-full bg-neutral-100 px-4 text-sm text-neutral-600">${esc(r)}</button>`).join('')}</div>` : ''}
       </div>
 
       <div id="visited-fields" class="flex flex-col gap-6">
@@ -2025,7 +2040,10 @@ async function start() {
     prefs.set('filter', KEPT_FILTERS.includes(filter) ? filter : ''); // 내 기록이나 주요 장소만 보던 것은 다음에 열 때도 이어진다
     if (filter === 'fav' && !places.some((p) => p.fav)) toast('목록에서 별을 누르면 주요 장소가 돼요');
   });
-  $('#list').onclick = (e) => { const star = e.target.closest('[data-fav]'); if (star) toggleFav(star); };
+  $('#list').onclick = (e) => { const star = e.target.closest('[data-fav]'); if (star) toggleFav(star);
+    const go = e.target.closest('[data-go]')?.dataset.go;
+    if (go) { $('#region').value = ''; setFilter(go); }
+  };
   $('#q').oninput = refreshList;
   $('#sort').onchange = async (e) => {
     if (e.target.value === 'near' && !myPos && !await askMe()) e.target.value = 'date';
