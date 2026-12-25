@@ -185,6 +185,7 @@ async function renderCourses() {
   const sorted = [...courses].sort((a, b) => (b.start || '').localeCompare(a.start || '') || b.createdAt - a.createdAt);
   const group = (title, status) => {
     const rows = sorted.filter((c) => c.status === status);
+    if (status === 'plan') rows.sort((a, b) => (a.start || '9').localeCompare(b.start || '9')); // 곧 떠날 코스가 위로, 날짜 없는 것은 뒤로
     return rows.length ? `
       <section><h2 class="text-sm font-medium text-neutral-500">${title}</h2>
         <ul class="divide-y divide-neutral-100">${rows.map((c) => `
@@ -576,7 +577,7 @@ function pickStops(c, day, onChange) {
     <h2 id="dialog-title" class="text-lg font-semibold">${day + 1}일차에 담기</h2>
     <div class="mt-3 grid grid-cols-2 gap-2">
       <select aria-label="지역" class="h-11 min-w-0 rounded-xl bg-neutral-100 px-3 text-base outline-none focus:ring-2 focus:ring-neutral-900"></select>
-      <input type="search" placeholder="이름 검색" aria-label="담을 장소 검색" class="h-11 min-w-0 ${inputCls}">
+      <input type="search" placeholder="이름, 숙소" aria-label="담을 장소 검색" class="h-11 min-w-0 ${inputCls}">
     </div>
     <p data-from class="mt-2 truncate text-sm text-neutral-500"></p>
     <ul class="mt-1 h-[42vh] divide-y divide-neutral-100 overflow-y-auto"></ul>
@@ -597,11 +598,12 @@ function pickStops(c, day, onChange) {
     const from = c.days.slice(0, day + 1).flat().map(findPlace).filter(Boolean).at(-1);
     $('[data-from]', dlg).textContent = from ? `${from.name}에서 가까운 순서` : '';
     const q = input.value.trim();
+    const named = (p) => Boolean(q) && textMatches([p.name, p.region], q); // 메모에만 적힌 곳은 뒤로
     const rows = places
-      .filter((p) => !p.preset || (q && isNewSpot(p)) || c.days[day].includes(p.id)) // 기본 장소는 이름으로 찾을 때만
+      .filter((p) => !p.preset || (named(p) && isNewSpot(p)) || c.days[day].includes(p.id)) // 기본 장소는 이름으로 찾을 때만
       .filter((p) => !region.value || p.region === region.value)
-      .filter((p) => !q || textMatches([p.name, p.region], q))
-      .sort((a, b) => (from ? distance(from, a) - distance(from, b) : 0) || Boolean(a.preset) - Boolean(b.preset) || (c.status === 'plan' ? isWish(b) - isWish(a) : isWish(a) - isWish(b)) || (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
+      .filter((p) => !q || matchesQuery(p, q)) // 목록 검색처럼 "숙소", "봄"으로도 찾는다
+      .sort((a, b) => named(b) - named(a) || (from ? distance(from, a) - distance(from, b) : 0) || Boolean(a.preset) - Boolean(b.preset) || (c.status === 'plan' ? isWish(b) - isWish(a) : isWish(a) - isWish(b)) || (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
     const top = list.scrollTop;
     list.innerHTML = rows.map((p) => {
       const count = c.days.flat().filter((id) => id === p.id).length;
