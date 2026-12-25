@@ -46,6 +46,17 @@
     .photo-view { width: 100vw; max-width: none; height: 100vh; height: 100dvh; max-height: none; background: #000; }
     .photo-view > button { top: calc(env(safe-area-inset-top) + .75rem); }
     .photo-view > p { bottom: calc(env(safe-area-inset-bottom) + 1rem); }
+    /* 폰을 가로로 눕혔을 때: 창의 아래 단추가 잘리지 않고, 목록이 보이는 자리가 넓게 */
+    @media (max-height: 480px) {
+      #dialog { padding: 1rem 1.25rem; max-height: calc(100dvh - 1rem); }
+      #dialog[open]:has(> ul) { display: flex; flex-direction: column; width: min(88vw, 30rem); }
+      #dialog > ul { flex: 1 1 auto; height: auto; min-height: 5rem; max-height: none; }
+      #dialog > :not(ul) { flex-shrink: 0; }
+      #dialog > ul ~ div { flex-direction: row; }
+      #dialog > ul ~ div > button { flex: 1 1 0%; min-width: 0; }
+      #view-list > header { position: static; }
+      #btn-locate:has(+ #card [data-today]) { margin-bottom: -3rem; }
+    }
     @media (prefers-reduced-motion: reduce) { .pin svg { transition: none; } }
   </style>
 </head>
@@ -112,11 +123,11 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
   <!-- 파일을 고쳐 올릴 때마다 v를 올린다 (sw.js의 V와 같게). 예전 파일과 섞이지 않게 한다 -->
-  <script src="maps.js?v=35"></script>
-  <script src="courses.js?v=35"></script>
-  <script src="seasons.js?v=35"></script>
-  <script src="spots.js?v=35"></script>
-  <script src="sync.js?v=35"></script>
-  <script src="app.js?v=35"></script>
+  <script src="maps.js?v=36"></script>
+  <script src="courses.js?v=36"></script>
+  <script src="seasons.js?v=36"></script>
+  <script src="spots.js?v=36"></script>
+  <script src="sync.js?v=36"></script>
+  <script src="app.js?v=36"></script>
 </body>
 </html>
