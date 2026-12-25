@@ -1292,7 +1292,7 @@ async function searchPlace() {
   input.blur(); // 키보드를 내려 결과가 보이게
   box.innerHTML = '<p class="py-2 text-sm text-neutral-500">찾는 중…</p>';
   try {
-    const rows = await findPlaces(q, () => draft === d);
+    const rows = await findPlaces(q, () => draft === d, pickMap.zoom() >= 12 ? pickMap.center() : null); // 지도 검색처럼 보고 있는 곳 근처를 먼저
     if (draft !== d) return;
     searchResults = rows;
     box.innerHTML = rows.length
@@ -1626,6 +1626,7 @@ async function checkPositions(btn) {
       } catch (err) { console.error(err); failed++; }
     }));
   }
+  while ($('#dialog').open) await new Promise((r) => $('#dialog').addEventListener('close', r, { once: true })); // 다른 창을 보는 중이면 닫을 때까지 기다린다
   if (!btn.isConnected) return;
   btn.textContent = label;
   btn.disabled = false;
